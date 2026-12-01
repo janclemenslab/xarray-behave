@@ -27,13 +27,14 @@ import pyqtgraph as pg
 
 import xarray_behave
 from .. import _dataset_service as dataset_service, api as v2_api, xarray_behave as xb, loaders as ld, annot
+from .._audio_filter import bandpass_audio
 from .formbuilder import YamlDialog
 from .media_dialog import MediaFilesDialog
 from .annotation_import import add_annotation_import_button, finish_annotation_import, open_annotation_import
 from .audio_playback import ArrayAudioStream, audio_pcm, prepare_audio_page, visible_audio_range
 from .widgets import ChkBxFileDialog, ZarrOverwriteWarning, NoEventsRegisteredWarning
-from . import utils, views, event_widgets, gui_config, modern_video, project as project_model
-from .style_profile import WINDOW_STYLESHEET
+from . import utils, views, view_dialog, event_widgets, gui_config, modern_video, project as project_model
+from .style_profile import TEXT_MUTED, TIMELINE_BACKGROUND, WINDOW_STYLESHEET, compact_stylesheet
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +134,7 @@ class ProjectPanel(QtWidgets.QGroupBox):
 
     def __init__(self, parent=None):
         super().__init__("Project", parent)
+        self.setObjectName("projectPanel")
         layout = QtWidgets.QVBoxLayout(self)
         self.recordings = QtWidgets.QListWidget(self)
         self.recordings.setUniformItemSizes(True)
@@ -202,6 +204,12 @@ def _apply_cli_bandpass_filter(form, spec_freq_min, spec_freq_max, skip_dialog: 
     if spec_freq_max is not None:
         form_data["f_high"] = spec_freq_max
     form.set_form_data(form_data)
+
+
+def _load_bandpass_cutoffs(form_data):
+    if form_data["filter_song"] == "yes":
+        return form_data.get("f_low"), form_data.get("f_high")
+    return None
 
 
 def _project_title(document: project_model.Project) -> str:
@@ -295,6 +303,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.app.setWindowIcon(QtGui.QIcon(package_dir + "/gui/icon.png"))
         # self.app.setFont(self.font)  # sets app-wide font
 
+        self._compact_style = os.environ.get("XB_COMPACT_UI", "1") == "1"
+        self.setStyleSheet(compact_stylesheet() if self._compact_style else WINDOW_STYLESHEET)
         self.resize(400, 200)
         self.setWindowTitle(title)
         self.setWindowIcon(QtGui.QIcon(package_dir + "/gui/icon.png"))
@@ -336,7 +346,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.hb.addWidget(self.add_button("Open etho folder", self.from_dir))
             self.hb.addWidget(self.add_button("Load dataset (zarr)", self.from_zarr))
 
-        self.cb = pg.GraphicsLayoutWidget()
+        self.cb = QtWidgets.QWidget() if self._compact_style else pg.GraphicsLayoutWidget()
         self.cb.setLayout(self.hb)
         self.setCentralWidget(self.cb)
         self._restore_window_geometry()
@@ -1244,6 +1254,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     data_source=DataSource("file", filename),
                     config_manager=config_manager,
                     is_das=is_das,
+                    bandpass_cutoffs=_load_bandpass_cutoffs(form_data),
                 )
 
     @classmethod
@@ -1341,6 +1352,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     data_source=DataSource("dir", dirname),
                     config_manager=config_manager,
                     is_das=is_das,
+                    bandpass_cutoffs=_load_bandpass_cutoffs(form_data),
                 )
 
     @classmethod
@@ -1409,6 +1421,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     data_source=DataSource("zarr", filename),
                     config_manager=config_manager,
                     is_das=is_das,
+                    bandpass_cutoffs=_load_bandpass_cutoffs(form_data),
                 )
 
     def save_dataset(self, qt_keycode=None):
@@ -1478,6 +1491,7 @@ class PSV(MainWindow):
         recording_name: str | None = None,
         is_das: bool = False,
         spec_mel: Optional[bool] = None,
+        bandpass_cutoffs: tuple[float | None, float | None] | None = None,
     ):
         geometry = self.geometry() if hasattr(self, "ds") else None
         if geometry is not None:
@@ -1497,10 +1511,21 @@ class PSV(MainWindow):
         annotation_config = viewer_config.get("annotations", {})
         threshold_config = viewer_config.get("thresholding", {})
         panel_config = config.get("window", {}).get("panels", {})
-        self.setStyleSheet(WINDOW_STYLESHEET)
+        compact = self._compact_style
         pg.setConfigOptions(useOpenGL=False)  # WaveformPane enables OpenGL independently.
         # build model:
         self.ds = ds
+        self._audio_bandpasses = {}
+        if bandpass_cutoffs is not None and "song_raw" in ds:
+            low, high = bandpass_cutoffs
+            rate = self._source_sampling_rate("song_raw")
+            # Keep the load dialog's existing cutoff defaults and Nyquist margin.
+            max_high = rate / 2 - 1
+            cutoffs = (1.0 if low is None else low, max_high if high is None else min(max_high, high))
+            try:
+                self._apply_audio_bandpass("song_raw", cutoffs)
+            except ValueError as exc:
+                QtWidgets.QMessageBox.warning(self, "Band-pass filter disabled", str(exc))
         self.data_source = data_source
         self.current_recording_name = recording_name
         self._audio_source_names = self._discover_audio_source_names()
@@ -1516,7 +1541,7 @@ class PSV(MainWindow):
         self.event_times = dataset_service.event_times_from_dataset(ds)
         self.event_presets = self._initial_event_presets()
         self._merge_configured_event_types(config.get("event_types", []))
-        self._current_event_name = self.event_times.names[-1] if self.event_times.names else None
+        self._current_event_name = next(iter(self.event_times), None)
         self._sync_event_colors_from_presets()
         self._saved_annotations = self._annotation_snapshot()
 
@@ -1796,6 +1821,8 @@ class PSV(MainWindow):
 
         view_audio = self._reset_menu("Audio")
         self._add_keyed_menuitem(view_audio, "Play waveform through speakers", self.play_audio, "E")
+        bandpass_action = view_audio.addAction("Band-pass Filter…", lambda: self._open_bandpass_settings())
+        bandpass_action.setEnabled(bool(self._audio_source_names))
         view_audio.addSeparator()
         self._add_keyed_menuitem(
             view_audio,
@@ -2005,6 +2032,8 @@ class PSV(MainWindow):
         self.video_combo = None
         if self.vr is not None:
             self.movie_view = views.MovieView(model=self, callback=self.on_video_clicked)
+            if compact:
+                self.movie_view.setBackground(TIMELINE_BACKGROUND)
             self.movie_panel = self._build_movie_panel()
 
         self.slice_view = event_widgets.WaveformPane(
@@ -2012,15 +2041,17 @@ class PSV(MainWindow):
             region_changed_callback=self.on_region_change_finished,
             position_changed_callback=self.on_position_change_finished,
         )
+        if compact:
+            self.slice_view.getAxis("left").setLabel("Amp.")
         self.tracks_view = views.TrackView(model=self, callback=self.on_trace_clicked)
         self.event_timeline = event_widgets.EventTimelineWidget(show_waveform=False)
-        self.events_table = event_widgets.EventsTableWidget()
+        self.events_table = event_widgets.EventsTableWidget(compact=compact)
         self.cb2 = self.slice_view.channel_combo
         self.slice_view.set_audio_settings(self.audio_channel_settings)
         self._set_channel_selector_items()
         self.threshold_panel = event_widgets.ThresholdingPanel()
         self.threshold_panel.hide()
-        self.preset_panel = event_widgets.EventPresetPanel()
+        self.preset_panel = event_widgets.EventPresetPanel(compact=compact)
         waveform_config = viewer_config.get("waveform", {})
         if "color" in waveform_config:
             self.slice_view.set_waveform_color(str(waveform_config["color"]))
@@ -2034,6 +2065,7 @@ class PSV(MainWindow):
         self.preset_panel.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
         self._syncing_event_selection = False
         self.slice_view.audio_settings_changed.connect(self._set_audio_settings)
+        self.slice_view.bandpass_settings_requested.connect(self._open_bandpass_settings)
         self.events_table.window_filter_checkbox.toggled.connect(
             lambda checked: self._refresh_event_widgets(True, force_table=True)
         )
@@ -2076,14 +2108,20 @@ class PSV(MainWindow):
             plot.scene().sigMouseMoved.connect(lambda pos, plot=plot: self._on_event_preview_mouse_moved(plot, pos))
 
         self.ly = QtWidgets.QVBoxLayout()
+        if compact:
+            self.ly.setContentsMargins(0, 0, 0, 0)
+            self.ly.setSpacing(0)
 
+        handle_width = 4 if compact else 8
         self.outer_splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        self.outer_splitter.setHandleWidth(8)
+        self.outer_splitter.setHandleWidth(handle_width)
         self.outer_splitter.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.center_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self.center_splitter.setObjectName("centerWorkspace")
-        self.center_splitter.setHandleWidth(8)
+        self.center_splitter.setHandleWidth(handle_width)
         self.center_splitter.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        if compact:
+            self.center_splitter.setMinimumWidth(270)
 
         splitter_sizes = []
         configured_sizes = config.get("window", {}).get("splitter_sizes", {})
@@ -2107,39 +2145,58 @@ class PSV(MainWindow):
             add_splitter_panel("tracks", self.tracks_view, 150)
         add_splitter_panel("waveform", self.slice_view, 100)
         add_splitter_panel("spectrogram", self.spec_view, 400)
-        add_splitter_panel("timeline", self.event_timeline, 100)
-        add_splitter_panel("event_table", self.events_table, 200)
+        timeline_height = self.event_timeline.height_for_lanes(len(self._visible_event_names()))
+        add_splitter_panel("timeline", self.event_timeline, timeline_height)
+        if compact:
+            self._panel_widgets["event_table"] = self.events_table
+        else:
+            add_splitter_panel("event_table", self.events_table, 200)
 
-        for index in range(self.center_splitter.count()):
+        for index, name in enumerate(self._center_panel_names):
             self.center_splitter.setCollapsible(index, False)
-            self.center_splitter.setStretchFactor(index, splitter_sizes[index])
+            self.center_splitter.setStretchFactor(index, 0 if name == "timeline" else splitter_sizes[index])
         self.center_splitter.setSizes(splitter_sizes)
 
         self.left_sidebar = QtWidgets.QWidget()
         self.left_sidebar.setObjectName("leftSidebar")
         left_sidebar_layout = QtWidgets.QVBoxLayout(self.left_sidebar)
         left_sidebar_layout.setContentsMargins(0, 0, 0, 0)
-        left_sidebar_layout.setSpacing(8)
+        left_sidebar_layout.setSpacing(0 if compact else 8)
         if self.project is not None:
             if self.project_panel is None:
                 self.project_panel = self._make_project_panel()
             self.project_panel.set_project(self.project, self.current_recording_name)
-            left_sidebar_layout.addWidget(self.project_panel, 1)
+            left_sidebar_layout.addWidget(self.project_panel, 0 if compact else 1)
         left_sidebar_layout.addWidget(self.threshold_panel)
-        left_sidebar_layout.addWidget(self.preset_panel, 1)
+        if compact:
+            sidebar_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+            sidebar_splitter.setObjectName("annotationSidebar")
+            sidebar_splitter.setHandleWidth(handle_width)
+            sidebar_splitter.setChildrenCollapsible(False)
+            sidebar_splitter.addWidget(self.preset_panel)
+            sidebar_splitter.addWidget(self.events_table)
+            sidebar_splitter.setSizes([150, 450])
+            sidebar_splitter.setStretchFactor(1, 1)
+            left_sidebar_layout.addWidget(sidebar_splitter, 1)
+        else:
+            left_sidebar_layout.addWidget(self.preset_panel, 1)
 
-        self.outer_splitter.addWidget(self.left_sidebar)
-        self.outer_splitter.addWidget(self.center_splitter)
-        self.outer_splitter.setCollapsible(0, False)
-        self.outer_splitter.setCollapsible(1, False)
+        sidebar_size = configured_sizes.get("sidebar", 450 if compact else 260)
+        if compact:
+            sidebar_size = max(sidebar_size, self._last_panel_sizes.pop("annotation_sidebar", 0))
+        outer_panels = [
+            ("sidebar", self.left_sidebar, sidebar_size),
+            ("workspace", self.center_splitter, configured_sizes.get("workspace", 830 if compact else 1200)),
+        ]
+        self._outer_panel_names = []
+        for index, (name, widget, size) in enumerate(outer_panels):
+            self.outer_splitter.addWidget(widget)
+            self.outer_splitter.setCollapsible(index, False)
+            self._outer_panel_names.append(name)
+            self._last_panel_sizes[name] = max(1, int(size))
         self.outer_splitter.setStretchFactor(0, 0)
         self.outer_splitter.setStretchFactor(1, 1)
-        sidebar_size = max(1, int(configured_sizes.get("sidebar", 260)))
-        workspace_size = max(1, int(configured_sizes.get("workspace", 1200)))
-        self._last_panel_sizes.update({"sidebar": sidebar_size, "workspace": workspace_size})
-        self.outer_splitter.setSizes([sidebar_size, workspace_size])
-
-        self.ly.addWidget(self.outer_splitter)
+        self.outer_splitter.setSizes([self._last_panel_sizes[name] for name in self._outer_panel_names])
 
         def edit_time_finished(source=None):
             try:
@@ -2160,11 +2217,13 @@ class PSV(MainWindow):
         self.transport_panel = QtWidgets.QWidget()
         self.transport_panel.setObjectName("transportPanel")
         transport_layout = QtWidgets.QHBoxLayout(self.transport_panel)
-        transport_layout.setContentsMargins(0, 0, 0, 0)
-        transport_layout.setSpacing(8)
-        transport_layout.addWidget(self._build_transport(), stretch=10)
+        transport_layout.setContentsMargins(0, 0, 8 if compact else 0, 0)
+        transport_layout.setSpacing(6 if compact else 8)
+        transport_layout.addWidget(self._build_transport(compact=compact), stretch=10)
 
         self.edit_time = QtWidgets.QLineEdit()
+        if compact:
+            self.edit_time.setMaximumWidth(92)
         self.edit_time.editingFinished.connect(functools.partial(edit_time_finished, source=self.edit_time))
         transport_layout.addWidget(self.edit_time, stretch=1)
         edit_time_label = QtWidgets.QLabel("seconds")
@@ -2173,23 +2232,37 @@ class PSV(MainWindow):
 
         if self.vr is not None:
             self.edit_frame = QtWidgets.QLineEdit()
+            if compact:
+                self.edit_frame.setMaximumWidth(80)
             self.edit_frame.editingFinished.connect(functools.partial(edit_frame_finished, source=self.edit_frame))
             transport_layout.addWidget(self.edit_frame, stretch=1)
             edit_frame_label = QtWidgets.QLabel("frame")
             edit_frame_label.setProperty("role", "muted")
             transport_layout.addWidget(edit_frame_label)
 
-        self.ly.addWidget(self.transport_panel)
+        if compact:
+            self.ly.addWidget(self.transport_panel)
+            self.ly.addWidget(self.outer_splitter, 1)
+        else:
+            self.ly.addWidget(self.outer_splitter)
+            self.ly.addWidget(self.transport_panel)
         self._setup_audio_clock(self._audio_source_path())
         self._sync_transport_controls()
 
-        self.cw = pg.GraphicsLayoutWidget()
+        self.cw = QtWidgets.QWidget() if compact else pg.GraphicsLayoutWidget()
+        if compact:
+            self.cw.setObjectName("compactWorkspace")
         self.cw.setLayout(self.ly)
         self.setCentralWidget(self.cw)
 
         self.update_eventtype_selector()
         self._apply_panel_visibility()
         self._sync_threshold_mode_ui()
+        if compact and geometry is None:
+            screen = self.screen()
+            if screen is not None:
+                available = screen.availableGeometry()
+                self.resize(min(1280, available.width()), min(760, available.height()))
         self._restore_window_geometry()
         if geometry is not None:
             self.setGeometry(geometry)
@@ -2216,6 +2289,7 @@ class PSV(MainWindow):
 
         self.update_xy()
         self.app.processEvents()
+        self._set_default_timeline_height()
         return self
 
     def _load_project_recording(self, ds, recording) -> None:
@@ -2226,6 +2300,7 @@ class PSV(MainWindow):
         event_names = self.event_times.names
         selected_event_name = self.current_event_name
         self.ds, original_spatial_units = dataset_service.prepare_for_display(ds)
+        self._audio_bandpasses.clear()
         if original_spatial_units is None:
             self.__dict__.pop("original_spatial_units", None)
         else:
@@ -2353,7 +2428,7 @@ class PSV(MainWindow):
                 if size > 0:
                     self._last_panel_sizes[name] = int(size)
         if hasattr(self, "outer_splitter"):
-            for name, size in zip(("sidebar", "workspace"), self.outer_splitter.sizes()):
+            for name, size in zip(self._outer_panel_names, self.outer_splitter.sizes()):
                 if size > 0:
                     self._last_panel_sizes[name] = int(size)
 
@@ -2373,11 +2448,25 @@ class PSV(MainWindow):
             widget.setVisible(bool(visible[name]))
         self.left_sidebar.setVisible(bool(self.show_sidebar))
         self.center_splitter.setSizes([self._last_panel_sizes[name] for name in self._center_panel_names])
-        self.outer_splitter.setSizes(
-            [self._last_panel_sizes.get("sidebar", 260), self._last_panel_sizes.get("workspace", 1200)]
-        )
+        self.outer_splitter.setSizes([self._last_panel_sizes[name] for name in self._outer_panel_names])
         self._sync_channel_selector_overlay()
         self._sync_view_action_checks()
+
+    def _set_default_timeline_height(self):
+        if not self.show_timeline:
+            return
+        splitter = self.center_splitter
+        index = splitter.indexOf(self.event_timeline)
+        sizes = splitter.sizes()
+        height = self.event_timeline.height_for_lanes(len(self._visible_event_names()))
+        delta = height - sizes[index]
+        if any(sizes[:index]):
+            splitter.moveSplitter(splitter.handle(index).y() - delta, index)
+        else:
+            for other_index in range(index + 1, len(sizes)):
+                if sizes[other_index]:
+                    splitter.moveSplitter(splitter.handle(other_index).y() + delta, other_index)
+                    break
 
     def _sync_channel_selector_overlay(self):
         if not hasattr(self, "cb2") or not hasattr(self, "slice_view") or not hasattr(self, "spec_view"):
@@ -2398,29 +2487,33 @@ class PSV(MainWindow):
         toolbar.setObjectName("annotationToolbar")
         toolbar.setMovable(False)
         toolbar.setFloatable(False)
-        toolbar.setIconSize(QtCore.QSize(18, 18))
-        toolbar.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
+        icon_size = 16 if self._compact_style else 18
+        toolbar.setIconSize(QtCore.QSize(icon_size, icon_size))
+        toolbar.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon if self._compact_style else QtCore.Qt.ToolButtonIconOnly)
 
         specs = [
-            ("open_audio_annotations", "Open audio/annotations"),
-            ("import_annotations", "Import annotations"),
-            ("save_annotations", "Save project" if self.project is not None and self.project.is_saved else "Save annotations"),
-            ("show_trace", "Show waveform"),
-            ("show_spec", "Show spectrogram"),
-            ("show_timeline", "Show event timeline"),
-            ("show_event_table", "Show annotation table"),
-            ("show_sidebar", "Show annotation type table"),
-            ("threshold_mode", "Thresholding mode"),
-            ("show_movie", "Show movie"),
+            ("open_audio_annotations", "Open", "Open audio/annotations"),
+            ("import_annotations", "Import", "Import annotations"),
+            ("save_annotations", "Save", "Save project" if self.project is not None and self.project.is_saved else "Save annotations"),
+            ("show_trace", "Waveform", "Show waveform"),
+            ("show_spec", "Spectrogram", "Show spectrogram"),
+            ("show_timeline", "Events", "Show event timeline"),
+            ("show_event_table", "Table", "Show annotation table"),
+            ("show_sidebar", "Sidebar", "Show annotation type table"),
+            ("threshold_mode", "Threshold", "Thresholding mode"),
+            ("show_movie", "Video", "Show movie"),
         ]
         icon_dir = Path(__file__).with_name("toolbar_icons")
-        for key, tooltip in specs:
+        for key, label, tooltip in specs:
             action = actions.get(key)
             if action is None:
                 continue
             action.setToolTip(tooltip)
             action.setStatusTip(tooltip)
-            action.setIcon(QtGui.QIcon(str(icon_dir / f"{key}.svg")))
+            icon = QtGui.QIcon(str(icon_dir / f"{key}.svg"))
+            if self._compact_style:
+                action.setIconText(label)
+            action.setIcon(icon)
             toolbar.addAction(action)
             if key in {"save_annotations", "show_sidebar"}:
                 toolbar.addSeparator()
@@ -2443,7 +2536,10 @@ class PSV(MainWindow):
         for action_name, var_name in action_vars.items():
             action = actions.get(action_name)
             if action is not None:
-                action.setChecked(bool(getattr(self, var_name, False)))
+                checked = bool(getattr(self, var_name, False))
+                if self._compact_style and action_name == "show_event_table":
+                    checked = checked and self.show_sidebar
+                action.setChecked(checked)
 
     def _set_imported_event_times(self, event_times) -> None:
         self.event_times = annot.Events(event_times)
@@ -2922,11 +3018,12 @@ class PSV(MainWindow):
             return float(self.ds.nearest_frame[idx].time.values)
         return None
 
-    def _build_transport(self) -> QtWidgets.QWidget:
+    def _build_transport(self, *, compact: bool = False) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()
         panel.setObjectName("transportPanel")
         layout = QtWidgets.QHBoxLayout(panel)
-        layout.setContentsMargins(8, 6, 8, 6)
+        vertical_margin = 5 if compact else 6
+        layout.setContentsMargins(8, vertical_margin, 8, vertical_margin)
         layout.setSpacing(8)
 
         transport_box = QtWidgets.QWidget(panel)
@@ -2953,7 +3050,7 @@ class PSV(MainWindow):
                 object_name="transportPlayButton",
             ),
             self._build_transport_button(
-                "🔁",
+                "↻" if compact else "🔁",
                 "Play current window (E)",
                 lambda: self.play_audio("E"),
                 object_name="transportLoopButton",
@@ -2972,6 +3069,8 @@ class PSV(MainWindow):
         )
         self._play_button = buttons[2]
         self.playButton = self._play_button
+        if compact:
+            self._play_button.setFixedSize(32, 26)
         for button in buttons:
             transport_box_layout.addWidget(button)
 
@@ -2984,7 +3083,9 @@ class PSV(MainWindow):
         self._slider.sliderReleased.connect(self._on_slider_scrub_finished)
         self._clock_label = QtWidgets.QLabel()
         self._clock_label.setObjectName("transportClock")
-        self._clock_label.setMinimumWidth(150)
+        self._clock_label.setMinimumWidth(135 if compact else 150)
+        if compact:
+            self._clock_label.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
 
         layout.addWidget(transport_box)
         label = QtWidgets.QLabel("Playhead")
@@ -3017,7 +3118,8 @@ class PSV(MainWindow):
     def _set_play_button_state(self, *, playing: bool) -> None:
         if not hasattr(self, "_play_button"):
             return
-        self._play_button.setText("||" if playing else ">")
+        pause, play = ("Ⅱ", "▶") if getattr(self, "_compact_style", False) else ("||", ">")
+        self._play_button.setText(pause if playing else play)
         self._play_button.setToolTip("Pause playback" if playing else "Start playback")
 
     def _channel_switching_locked(self) -> bool:
@@ -3137,6 +3239,8 @@ class PSV(MainWindow):
         self._seek_audio_to_playhead()
 
     def _audio_source_path(self):
+        if self._active_audio_source_name in self._audio_bandpasses:
+            return None
         audio_suffixes = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a"}
         da = self._audio_dataarray_for_source()
         if da is not None and da.attrs.get("sampling_rate_overridden", False):
@@ -3157,16 +3261,18 @@ class PSV(MainWindow):
 
     def _setup_audio_clock(self, media_path: Path | None) -> None:
         player = getattr(self, "_audio_player", None)
+        output = getattr(self, "_audio_output", None)
         if player is not None:
-            try:
+            with QtCore.QSignalBlocker(player):
                 player.stop()
-            except Exception:
-                pass
+            player.deleteLater()
+        if output is not None:
+            output.deleteLater()
         self._audio_output = None
         self._audio_player = None
         if media_path is None or QAudioOutput is None or QMediaPlayer is None or QUrl is None:
             if hasattr(self, "_clock_label"):
-                self._clock_label.setToolTip("Timer-backed playback; install PySide6 for QMediaPlayer audio.")
+                self._clock_label.setToolTip("Playback uses the loaded audio samples.")
             if QMediaPlayer is None:
                 logger.warning("QMediaPlayer unavailable. Install PySide6 to enable synced transport audio.")
             return
@@ -3978,6 +4084,43 @@ class PSV(MainWindow):
         if getattr(self, "STOP", True):
             self.update_xy()
 
+    def _apply_audio_bandpass(self, source_name, cutoffs) -> bool:
+        audio = self._audio_dataarray_for_source(source_name)
+        original, current = self._audio_bandpasses.get(source_name, (audio.data, None))
+        if cutoffs == current:
+            return False
+        if cutoffs is None:
+            audio.data = original
+            del self._audio_bandpasses[source_name]
+        else:
+            audio.data = bandpass_audio(original, audio.attrs["sampling_rate_Hz"], cutoffs)
+            self._audio_bandpasses[source_name] = (original, cutoffs)
+        return True
+
+    def _open_bandpass_settings(self, parent=None) -> None:
+        source_name = self._active_audio_source_name
+        if self._audio_dataarray_for_source(source_name) is None:
+            return
+        current = self._audio_bandpasses.get(source_name)
+        dialog = view_dialog.AudioBandpassDialog(
+            self._source_sampling_rate(source_name),
+            None if current is None else current[1],
+            partial(self._update_audio_bandpass, source_name),
+            parent=parent or self,
+        )
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _update_audio_bandpass(self, source_name, cutoffs) -> None:
+        if not self._apply_audio_bandpass(source_name, cutoffs):
+            return
+        if self._is_playing:
+            self._pause_playback()
+        self._stop_window_audio_playhead()
+        self._clear_playback_window()
+        self._setup_audio_clock(self._audio_source_path())
+        self.update_xy()
+
     def _audio_event_channel_filter(self):
         if self._audio_settings().events_all:
             return None
@@ -4294,7 +4437,10 @@ class PSV(MainWindow):
 
     def toggle(self, var_name, qt_keycode):
         try:
-            self.__dict__[var_name] = not self.__dict__[var_name]
+            if var_name == "show_event_table" and self._compact_style and not self.show_sidebar:
+                self.show_sidebar = self.show_event_table = True
+            else:
+                self.__dict__[var_name] = not self.__dict__[var_name]
             if var_name == "show_all_channels":
                 current = self._audio_settings()
                 self.audio_channel_settings = event_widgets.AudioChannelSettings(
@@ -4313,6 +4459,8 @@ class PSV(MainWindow):
                 self.update_frame()
                 self.update_xy()
             self._apply_panel_visibility()
+            if var_name == "show_timeline":
+                self._set_default_timeline_height()
         except KeyError as e:
             logger.exception(e)
 
@@ -4673,7 +4821,7 @@ class PSV(MainWindow):
         stream = getattr(self, "_array_audio_stream", None)
         prepared_audio = stream.visible_audio(start, stop) if stream is not None else None
         if getattr(da, "ndim", 0) == 1:
-            self.y = da.data[start:stop] if prepared_audio is None else prepared_audio
+            self.y = self._materialize_audio_data(da.data[start:stop]) if prepared_audio is None else prepared_audio
         else:
             y_all = prepared_audio
             if y_all is None:
@@ -4888,13 +5036,13 @@ class PSV(MainWindow):
         for view in plots:
             region = pg.LinearRegionItem(bounds, movable=False, pen=event_pen, brush=brush)
             if self.show_event_text:
-                pg.InfLineLabel(region.lines[1], event_name, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
+                pg.InfLineLabel(region.lines[1], event_name, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
             view.addItem(region)
             self._pending_event_preview_items.append((view, region))
         if hasattr(self, "event_timeline"):
             timeline = self.event_timeline.events
             row = self._visible_event_names().index(event_name)
-            bar = pg.BarGraphItem(x0=[bounds[0]], x1=[bounds[1]], y=[row - 0.34], height=[0.68], pen=event_pen, brush=brush)
+            bar = pg.BarGraphItem(x0=[bounds[0]], x1=[bounds[1]], y=[row], height=[0.68], pen=event_pen, brush=brush)
             timeline.addItem(bar)
             self._pending_event_preview_items.append((timeline, bar))
 

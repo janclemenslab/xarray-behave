@@ -12,25 +12,11 @@ from .event_widgets import (
     _dialog_is_open,
     _settings_icon,
 )
-from .style_profile import TIMELINE_BACKGROUND, TIMELINE_GRID, TIMELINE_PLAYHEAD, TEXT_MUTED
+from .style_profile import (
+    InsideYTickAxis, TIMELINE_BACKGROUND, TIMELINE_GRID, TIMELINE_PLAYHEAD, TEXT_MUTED, configure_y_axis,
+)
 
 logger = logging.getLogger(__name__)
-
-Y_AXIS_WIDTH = 72
-
-
-def _configure_y_axis_inside(axis, label: str) -> None:
-    axis.setWidth(Y_AXIS_WIDTH)
-    axis.setLabel(label)
-    axis.setStyle(
-        tickLength=-7,
-        tickTextOffset=-44,
-        tickTextWidth=42,
-        autoExpandTextSpace=False,
-        autoReduceTextSpace=False,
-    )
-    axis.setPen(pg.mkPen(TIMELINE_GRID, width=1))
-    axis.setTextPen(pg.mkPen(TEXT_MUTED))
 
 
 def _circle_perimeter(row: int, col: int, radius: int, shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
@@ -219,7 +205,7 @@ class TraceView(pg.PlotWidget):
         self.setDefaultPadding(0.0)
         # leave enought space so axes are aligned aligned
         y_axis = self.getAxis("left")
-        _configure_y_axis_inside(y_axis, "Waveform")
+        configure_y_axis(y_axis, "Waveform")
         axis_pen = pg.mkPen(TIMELINE_GRID, width=1)
         for axis_name in ("bottom",):
             axis = self.getAxis(axis_name)
@@ -237,7 +223,7 @@ class TraceView(pg.PlotWidget):
             pen=pg.mkPen(color="r", width=2, alpha=0.25),
             bounds=[0, None],
             label="Threshold",
-            labelOpts={"position": 0.9},
+            labelOpts={"position": 0.9, "color": TEXT_MUTED},
         )
 
         self.annotation_items = []
@@ -302,7 +288,7 @@ class TraceView(pg.PlotWidget):
     def add_segment(self, onset, offset, region_typeindex, brush=None, pen=None, movable=True, text=None):
         region = SegmentItem((onset, offset), region_typeindex, self.xrange, brush=brush, pen=pen, movable=movable)
         if text is not None:
-            pg.InfLineLabel(region.lines[1], text, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
+            pg.InfLineLabel(region.lines[1], text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
 
         self.addItem(region)
         if movable:
@@ -316,7 +302,7 @@ class TraceView(pg.PlotWidget):
         for x in xx:
             line = EventItem(x, event_type, self.xrange, movable=movable, angle=90, pen=pen)
             if text is not None:
-                pg.InfLineLabel(line, text, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
+                pg.InfLineLabel(line, text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
             line.sigPositionChangeFinished.connect(self.m.on_position_change_finished)
             self.addItem(line)
 
@@ -369,7 +355,7 @@ def _lookup_colormap_lut(colormap: str):
 
 class SpecView(pg.ImageView):
     def __init__(self, model, callback, colormap="turbo"):
-        super().__init__(view=pg.PlotItem())
+        super().__init__(view=pg.PlotItem(axisItems={"left": InsideYTickAxis()}))
         self.setMinimumHeight(140)
         self.ui.histogram.hide()
         self.ui.roiBtn.hide()
@@ -380,6 +366,7 @@ class SpecView(pg.ImageView):
         self.view.setMouseEnabled(x=False, y=False)
         self.view.setMenuEnabled(False)
         self.view.hideButtons()
+        self.ui.graphicsView.setBackground(TIMELINE_BACKGROUND)
         self.view.getViewBox().setBackgroundColor(TIMELINE_BACKGROUND)
         self.settings_button = _compact_tool_button(_settings_icon(), "Spectrogram display settings", self)
         self.settings_button.setObjectName("spectrogramSettingsButton")
@@ -390,7 +377,7 @@ class SpecView(pg.ImageView):
 
         # leave enough space so axes are aligned aligned
         self.y_axis = self.getView().getAxis("left")
-        _configure_y_axis_inside(self.y_axis, "Frequency (Hz)")
+        configure_y_axis(self.y_axis, "Frequency (Hz)")
         self.y_axis.enableAutoSIPrefix()
         axis_pen = pg.mkPen(TIMELINE_GRID, width=1)
         for axis_name in ("bottom",):
@@ -407,7 +394,7 @@ class SpecView(pg.ImageView):
         self.pos_line = pg.InfiniteLine(pos=0.5, movable=False, angle=90, pen=pg.mkPen(TIMELINE_PLAYHEAD, width=1))
         self.addItem(self.pos_line)
 
-        self.imageItem.setLookupTable(_lookup_colormap_lut(colormap))  # apply the colormap
+        self.set_colormap(colormap)
         self.old_items = []
         self._position_settings_button()
 
@@ -487,7 +474,10 @@ class SpecView(pg.ImageView):
 
             f = librosa.hz_to_mel(f)
             ticks = np.linspace(f[0], f[-1], 6)
-            self.y_axis.setTicks([[(value, f"{hz:.3g}") for value, hz in zip(ticks, librosa.mel_to_hz(ticks))]])
+            self.y_axis.setTicks([[
+                (value, np.format_float_positional(hz, precision=3, fractional=False, trim="-"))
+                for value, hz in zip(ticks, librosa.mel_to_hz(ticks))
+            ]])
         else:
             self.y_axis.setTicks(None)
         trange = self.m.x[-1] - self.m.x[0]
@@ -587,7 +577,7 @@ class SpecView(pg.ImageView):
             (onset, offset), region_typeindex, self.xrange, time_bounds=(onset, offset), brush=brush, pen=pen, movable=movable
         )
         if text is not None:
-            pg.InfLineLabel(region.lines[1], text, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
+            pg.InfLineLabel(region.lines[1], text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
 
         self.addItem(region)
         self.old_items.append(region)
@@ -601,7 +591,7 @@ class SpecView(pg.ImageView):
         for x in xx:
             line = EventItem(x, event_type, self.xrange, time_pos=x, movable=movable, angle=90, pen=pen)
             if text is not None:
-                pg.InfLineLabel(line, text, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
+                pg.InfLineLabel(line, text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
             line.sigPositionChangeFinished.connect(self.m.on_position_change_finished)
             self.addItem(line)
             self.old_items.append(line)

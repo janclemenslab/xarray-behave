@@ -173,6 +173,7 @@ def test_from_dir_cli_spec_bounds_enable_bandpass_when_skipping_dialog(monkeypat
     assert captured["form_data"]["f_high"] == 1000
     assert captured["psv"].kwargs["fmin"] == 50
     assert captured["psv"].kwargs["fmax"] == 1000
+    assert captured["psv"].kwargs["bandpass_cutoffs"] == (50, 1000)
 
 
 def test_from_dir_selects_recording_by_daq_or_video(qtbot, tmp_path, monkeypatch):

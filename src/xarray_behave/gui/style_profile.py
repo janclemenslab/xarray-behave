@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import pyqtgraph as pg
+from qtpy import QtCore
+
 SURFACE_BASE = "#0f131a"
 SURFACE_ELEVATED = "#171d27"
 SURFACE_ALT = "#111722"
@@ -273,5 +276,314 @@ QMenu::item {{
 }}
 QMenu::item:selected {{
     background-color: {ACCENT_SOFT};
+}}
+"""
+
+
+class InsideYTickAxis(pg.AxisItem):
+    _label_offset = 8
+
+    def __init__(self) -> None:
+        super().__init__(orientation="left")
+        self.setStyle(hideOverlappingLabels=True)
+
+    def boundingRect(self):
+        bounds = super().boundingRect()
+        # Reserve paint space for the labels on the plot side of the axis.
+        bounds.setRight(max(bounds.right(), self.width() * 2 + self._label_offset))
+        return bounds
+
+    def generateDrawSpecs(self, painter):
+        specs = super().generateDrawSpecs(painter)
+        if specs is None:
+            return None
+
+        axis, ticks, labels = specs
+        label_x = axis[1].x() + self._label_offset
+        flags = QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter | QtCore.Qt.TextDontClip
+        inside_labels = []
+        for rect, _, text in labels:
+            rect.moveLeft(label_x)
+            inside_labels.append((rect, flags, text))
+        return axis, ticks, inside_labels
+
+
+def configure_y_axis(axis: pg.AxisItem, label: str, *, ticks_inside: bool = False) -> None:
+    # Keep the time axes aligned across the stacked plots.
+    axis.setWidth(56)
+    axis.setLabel(label)
+    axis.setStyle(
+        tickLength=-7 if ticks_inside else 4,
+        tickTextOffset=-44 if ticks_inside else 3,
+        autoExpandTextSpace=False,
+        autoReduceTextSpace=False,
+    )
+    axis.setPen(pg.mkPen(TIMELINE_GRID, width=1))
+    axis.setTextPen(pg.mkPen(TEXT_MUTED))
+
+
+def compact_stylesheet() -> str:
+    ink, muted = TEXT_PRIMARY, "#aaaab4"
+    paper, sidebar, field, alternate = "#19191c", "#222226", "#202126", "#202024"
+    line, hover, selection, accent = "#38383e", "#313138", "#30475e", "#91bdf0"
+    disabled, control_border, scroll_handle, accent_hover, play_ink = "#85858f", "#53545d", "#565660", "#a4caf6", "#17212d"
+
+    return f"""
+QWidget {{
+    color: {ink};
+    font-size: 13px;
+}}
+QMainWindow, QDialog, QWidget#compactWorkspace, QWidget#annotationInspector {{
+    background-color: {paper};
+}}
+QWidget#leftSidebar, QWidget#presetPanel, QWidget#thresholdPanel, QGroupBox#projectPanel {{
+    background-color: {sidebar};
+}}
+QWidget#centerWorkspace {{
+    background-color: {TIMELINE_BACKGROUND};
+}}
+QLabel[role="muted"] {{
+    color: {muted};
+    font-size: 12px;
+}}
+QLabel[role="inspectorTitle"] {{
+    font-size: 15px;
+    font-weight: 600;
+}}
+QLabel[role="presetName"] {{
+    font-weight: 600;
+}}
+QGroupBox#projectPanel {{
+    border: 0;
+    border-bottom: 1px solid {line};
+    margin-top: 21px;
+    font-weight: 600;
+}}
+QGroupBox#projectPanel::title {{
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 2px 0;
+}}
+QListWidget#presetList, QGroupBox#projectPanel QListWidget {{
+    background-color: {sidebar};
+    border: 0;
+}}
+QListWidget#presetList::item, QGroupBox#projectPanel QListWidget::item {{
+    min-height: 23px;
+    padding: 2px 5px;
+    border-radius: 5px;
+}}
+QListWidget#presetList::item:hover, QGroupBox#projectPanel QListWidget::item:hover {{
+    background-color: {hover};
+}}
+QListWidget#presetList::item:selected, QGroupBox#projectPanel QListWidget::item:selected {{
+    background-color: {selection};
+    color: {ink};
+}}
+QPushButton, QComboBox, QLineEdit, QDoubleSpinBox {{
+    background-color: {field};
+    border: 1px solid {line};
+    border-radius: 5px;
+    min-height: 18px;
+    padding: 2px 7px;
+    selection-background-color: {selection};
+    selection-color: {ink};
+}}
+QComboBox {{
+    padding-right: 20px;
+}}
+QComboBox QAbstractItemView {{
+    background-color: {field};
+    color: {ink};
+    selection-background-color: {selection};
+    selection-color: {ink};
+}}
+QPushButton:hover, QToolButton:hover {{
+    background-color: {hover};
+}}
+QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus, QDoubleSpinBox:focus {{
+    border-color: {accent};
+}}
+QPushButton:disabled, QToolButton:disabled, QComboBox:disabled, QLineEdit:disabled {{
+    color: {disabled};
+}}
+QToolBar#annotationToolbar {{
+    background-color: {paper};
+    border: 0;
+    border-bottom: 1px solid {line};
+    spacing: 3px;
+    padding: 3px 8px;
+}}
+QToolBar#annotationToolbar::separator {{
+    width: 1px;
+    margin: 4px 5px;
+    background-color: {line};
+}}
+QToolBar#annotationToolbar QToolButton {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    min-height: 25px;
+    padding: 0 7px;
+}}
+QToolBar#annotationToolbar QToolButton:hover {{
+    background-color: {hover};
+}}
+QToolBar#annotationToolbar QToolButton:checked, QToolButton[role="transport"]:pressed {{
+    background-color: {selection};
+}}
+QToolBar#annotationToolbar QToolButton:focus, QToolButton[role="transport"]:focus {{
+    border-color: {accent};
+}}
+QWidget#transportPanel {{
+    background-color: {sidebar};
+}}
+QWidget#compactWorkspace > QWidget#transportPanel {{
+    border-bottom: 1px solid {line};
+}}
+QToolButton[role="transport"], QToolButton[role="presetIcon"], QToolButton[role="presetGlobal"] {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0;
+    min-width: 20px;
+    min-height: 20px;
+}}
+QToolButton[role="transport"] {{
+    font-weight: 600;
+}}
+QToolButton[role="transport"]:hover, QToolButton[role="presetIcon"]:hover, QToolButton[role="presetGlobal"]:hover {{
+    background-color: {hover};
+}}
+QToolButton#transportPlayButton {{
+    background-color: {accent};
+    color: {play_ink};
+}}
+QToolButton#transportPlayButton:hover {{
+    background-color: {accent_hover};
+}}
+QToolButton#transportPlayButton:disabled {{
+    background-color: {hover};
+    color: {muted};
+}}
+QToolButton#waveformSettingsButton, QToolButton#spectrogramSettingsButton {{
+    background-color: {field};
+    border-color: {control_border};
+}}
+QSlider::groove:horizontal {{
+    background: {line};
+    height: 4px;
+    border-radius: 2px;
+}}
+QSlider::handle:horizontal {{
+    background: {accent};
+    width: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+}}
+QCheckBox::indicator {{
+    width: 13px;
+    height: 13px;
+    background-color: {field};
+    border: 1px solid {control_border};
+    border-radius: 3px;
+}}
+QCheckBox::indicator:checked {{
+    background-color: {accent};
+    border-color: {accent};
+    image: url("{CHECKBOX_CHECK_ICON}");
+}}
+QCheckBox::indicator:disabled {{
+    background-color: {hover};
+    border-color: {line};
+}}
+QTableView#xarrayEventsTable {{
+    background-color: {field};
+    alternate-background-color: {alternate};
+    border: 1px solid {line};
+    selection-background-color: {selection};
+    selection-color: {ink};
+}}
+QTableView#xarrayEventsTable::item {{
+    padding: 1px 5px;
+}}
+QHeaderView {{
+    background-color: {sidebar};
+}}
+QHeaderView::section {{
+    background-color: {sidebar};
+    color: {muted};
+    border: 0;
+    border-bottom: 1px solid {line};
+    padding: 4px 5px;
+    font-weight: 600;
+}}
+QAbstractItemView QScrollBar, QScrollBar#eventLaneScrollBar {{
+    background: {alternate};
+    margin: 0;
+    border: 0;
+}}
+QAbstractItemView QScrollBar:vertical, QScrollBar#eventLaneScrollBar {{
+    width: 12px;
+}}
+QAbstractItemView QScrollBar:horizontal {{
+    height: 12px;
+}}
+QAbstractItemView QScrollBar::handle, QScrollBar#eventLaneScrollBar::handle {{
+    background: {scroll_handle};
+    border: 2px solid {alternate};
+    border-radius: 5px;
+}}
+QAbstractItemView QScrollBar::handle:vertical, QScrollBar#eventLaneScrollBar::handle {{
+    min-height: 22px;
+}}
+QAbstractItemView QScrollBar::handle:horizontal {{
+    min-width: 22px;
+}}
+QAbstractItemView QScrollBar::handle:hover, QScrollBar#eventLaneScrollBar::handle:hover {{
+    background: {muted};
+}}
+QAbstractItemView QScrollBar::add-line:vertical, QAbstractItemView QScrollBar::sub-line:vertical,
+QScrollBar#eventLaneScrollBar::add-line, QScrollBar#eventLaneScrollBar::sub-line {{
+    height: 0;
+}}
+QAbstractItemView QScrollBar::add-line:horizontal, QAbstractItemView QScrollBar::sub-line:horizontal {{
+    width: 0;
+}}
+QAbstractItemView QScrollBar::add-page, QAbstractItemView QScrollBar::sub-page,
+QScrollBar#eventLaneScrollBar::add-page, QScrollBar#eventLaneScrollBar::sub-page {{
+    background: transparent;
+}}
+QAbstractItemView::corner {{
+    background: {alternate};
+}}
+QSplitter::handle:horizontal {{
+    background: {paper};
+    border-left: 1px solid {line};
+}}
+QSplitter#centerWorkspace::handle:vertical {{
+    background: {TIMELINE_BACKGROUND};
+    border-top: 1px solid {TIMELINE_GRID};
+}}
+QSplitter#annotationSidebar::handle:vertical {{
+    background: {sidebar};
+    border-top: 1px solid {line};
+}}
+QSplitter::handle:hover {{
+    background: {accent};
+}}
+QMenuBar, QMenu {{
+    background-color: {paper};
+    color: {ink};
+}}
+QMenu {{
+    border: 1px solid {line};
+}}
+QMenu::item {{
+    padding: 3px 16px;
+    min-height: 18px;
+}}
+QMenu::item:selected, QMenuBar::item:selected {{
+    background-color: {selection};
 }}
 """

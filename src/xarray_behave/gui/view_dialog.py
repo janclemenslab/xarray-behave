@@ -369,6 +369,61 @@ class SpectrogramResolutionControl(QtWidgets.QWidget):
                 self.model.dec_freq_res(None)
 
 
+class AudioBandpassDialog(QtWidgets.QDialog):
+    def __init__(self, sampling_rate, cutoffs, apply_filter, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Audio Band-pass Filter")
+        self._apply_filter = apply_filter
+        nyquist = sampling_rate / 2
+        low, high = cutoffs or (min(50, nyquist / 4), min(1000, nyquist * 3 / 4))
+
+        layout = QtWidgets.QVBoxLayout(self)
+        self.enabled = QtWidgets.QCheckBox("Enable band-pass filter", self)
+        self.enabled.setChecked(cutoffs is not None)
+        layout.addWidget(self.enabled)
+
+        controls = QtWidgets.QWidget(self)
+        form = QtWidgets.QFormLayout(controls)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.lower_cutoff = self._cutoff_spin(low, nyquist)
+        self.upper_cutoff = self._cutoff_spin(high, nyquist)
+        form.addRow("Lower cutoff", self.lower_cutoff)
+        form.addRow("Upper cutoff", self.upper_cutoff)
+        controls.setEnabled(self.enabled.isChecked())
+        self.enabled.toggled.connect(controls.setEnabled)
+        layout.addWidget(controls)
+
+        self.error = QtWidgets.QLabel(self)
+        self.error.setWordWrap(True)
+        self.error.hide()
+        layout.addWidget(self.error)
+
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Apply | QtWidgets.QDialogButtonBox.Close)
+        apply_button = buttons.button(QtWidgets.QDialogButtonBox.Apply)
+        apply_button.clicked.connect(self._apply)
+        apply_button.setDefault(True)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _cutoff_spin(self, value, nyquist):
+        spin = QtWidgets.QDoubleSpinBox(self)
+        spin.setDecimals(3)
+        spin.setRange(0, nyquist)
+        spin.setSuffix(" Hz")
+        spin.setValue(value)
+        return spin
+
+    def _apply(self):
+        cutoffs = (self.lower_cutoff.value(), self.upper_cutoff.value()) if self.enabled.isChecked() else None
+        try:
+            self._apply_filter(cutoffs)
+        except ValueError as exc:
+            self.error.setText(str(exc))
+            self.error.show()
+        else:
+            self.error.hide()
+
+
 class SpectrogramSettingsDialog(QtWidgets.QDialog):
     def __init__(self, parent=None, model=None):
         super().__init__(parent)

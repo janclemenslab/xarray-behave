@@ -8,7 +8,9 @@ from qtpy import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
 from ..annot import Events
-from .style_profile import TIMELINE_BACKGROUND, TIMELINE_GRID, TIMELINE_PLAYHEAD, TEXT_PRIMARY, TEXT_MUTED
+from .style_profile import (
+    InsideYTickAxis, TIMELINE_BACKGROUND, TIMELINE_GRID, TIMELINE_PLAYHEAD, TEXT_PRIMARY, TEXT_MUTED, configure_y_axis,
+)
 from .view_dialog import DoubleRangeSliderControl
 
 EVENT_COLOR_PALETTE: tuple[tuple[str, str], ...] = (
@@ -21,7 +23,9 @@ EVENT_COLOR_PALETTE: tuple[tuple[str, str], ...] = (
     ("Green", "#42c68d"),
     ("Red", "#ff6a74"),
 )
-Y_AXIS_WIDTH = 72
+EVENT_TIMELINE_MAX_LANES = 5
+EVENT_TIMELINE_LANE_HEIGHT = 20
+EVENT_TIMELINE_LANE_PADDING = 0.1
 WAVEFORM_OVERVIEW_MIN_SECONDS = 4.0
 
 
@@ -54,20 +58,6 @@ def _delete_dialog_later(dialog) -> None:
             dialog.deleteLater()
     except RuntimeError:
         return
-
-
-def _configure_y_axis_inside(axis, label: str) -> None:
-    axis.setWidth(Y_AXIS_WIDTH)
-    axis.setLabel(label)
-    axis.setStyle(
-        tickLength=-7,
-        tickTextOffset=-44,
-        tickTextWidth=42,
-        autoExpandTextSpace=False,
-        autoReduceTextSpace=False,
-    )
-    axis.setPen(pg.mkPen(TIMELINE_GRID, width=1))
-    axis.setTextPen(pg.mkPen(TEXT_MUTED))
 
 
 @dataclass(frozen=True)
@@ -362,7 +352,7 @@ class EventsTableWidget(QtWidgets.QWidget):
     _COL_DURATION = 3
     _COL_CHANNEL = 4
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, compact: bool = False) -> None:
         super().__init__(parent)
         self.setMinimumHeight(120)
         self._events = Events()
@@ -377,6 +367,14 @@ class EventsTableWidget(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
+        if compact:
+            self.setObjectName("annotationInspector")
+            self.setMinimumWidth(300)
+            layout.setContentsMargins(10, 8, 10, 8)
+            layout.setSpacing(8)
+            heading = QtWidgets.QLabel("Annotations")
+            heading.setProperty("role", "inspectorTitle")
+            layout.addWidget(heading)
 
         self._model = _EventsTableModel(self)
         self.table = QtWidgets.QTableView()
@@ -400,6 +398,13 @@ class EventsTableWidget(QtWidgets.QWidget):
         self.table.horizontalHeader().setSectionsClickable(True)
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(self._COL_START, QtCore.Qt.AscendingOrder)
+        if compact:
+            header = self.table.horizontalHeader()
+            header.setStretchLastSection(False)
+            header.setMinimumSectionSize(52)
+            header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+            for column, width in enumerate((90, 85, 85, 90, 62)):
+                self.table.setColumnWidth(column, width)
         self._type_delegate = _EventTypeDelegate(self)
         self.table.setItemDelegateForColumn(self._COL_TYPE, self._type_delegate)
         self.table.selectionModel().selectionChanged.connect(lambda _selected, _deselected: self._emit_selection())
@@ -408,7 +413,7 @@ class EventsTableWidget(QtWidgets.QWidget):
 
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        self.window_filter_checkbox = QtWidgets.QCheckBox("update table with audio view")
+        self.window_filter_checkbox = QtWidgets.QCheckBox("Follow visible time range" if compact else "update table with audio view")
         self.window_filter_checkbox.setChecked(False)
         self.window_filter_checkbox.toggled.connect(lambda checked: setattr(self, "_window_filter_enabled", bool(checked)))
         row.addWidget(self.window_filter_checkbox)
@@ -1022,10 +1027,11 @@ class EventPresetPanel(QtWidgets.QWidget):
     visibility_all_changed = QtCore.Signal(bool)
     editability_all_changed = QtCore.Signal(bool)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, compact: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("presetPanel")
         self.setMinimumWidth(220)
+        self._compact = compact
         self._presets: list[EventTypePreset] = []
         self._blocked = False
         self._visibility_all_target = True
@@ -1038,7 +1044,7 @@ class EventPresetPanel(QtWidgets.QWidget):
         header = QtWidgets.QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(4)
-        self.title_label = QtWidgets.QLabel("Annotations")
+        self.title_label = QtWidgets.QLabel("Annotation types" if compact else "Annotations")
         self.title_label.setProperty("role", "inspectorTitle")
         header.addWidget(self.title_label)
         header.addStretch(1)
@@ -1061,7 +1067,8 @@ class EventPresetPanel(QtWidgets.QWidget):
         self.list_widget.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.list_widget.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.list_widget.customContextMenuRequested.connect(self._show_context_menu)
-        layout.addWidget(self.list_widget, 1)
+        if not compact:
+            layout.addWidget(self.list_widget, 1)
 
         controls = QtWidgets.QHBoxLayout()
         controls.setContentsMargins(0, 0, 0, 0)
@@ -1077,6 +1084,8 @@ class EventPresetPanel(QtWidgets.QWidget):
         controls.addWidget(self.delete_button)
         controls.addStretch(1)
         layout.addLayout(controls)
+        if compact:
+            layout.addWidget(self.list_widget, 1)
 
     def set_presets(self, presets: Iterable[EventTypePreset], selected_name: str | None = None) -> None:
         self._blocked = True
@@ -1195,7 +1204,10 @@ class EventPresetPanel(QtWidgets.QWidget):
 
     def _format_preset_detail(self, preset: EventTypePreset) -> str:
         if not preset.fixed_duration:
-            return "free"
+            return "Free duration" if self._compact else "free"
+        if self._compact:
+            edit_text = "editable" if preset.duration_editable else "locked"
+            return f"Fixed {preset.duration_seconds:g} s · {edit_text}"
         edit_text = "duration editable" if preset.duration_editable else "duration locked"
         return f"fixed {preset.duration_seconds:g}s, {edit_text}"
 
@@ -1298,6 +1310,8 @@ class WaveformSettingsDialog(QtWidgets.QDialog):
             radio.toggled.connect(self._emit_audio_settings_changed)
 
         button_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bandpass_button = button_box.addButton("Band-pass Filter…", QtWidgets.QDialogButtonBox.ActionRole)
+        bandpass_button.clicked.connect(lambda: self.waveform.bandpass_settings_requested.emit(self))
         button_box.rejected.connect(self.reject)
         layout.addWidget(button_box)
 
@@ -1363,9 +1377,10 @@ class WaveformPane(pg.PlotWidget):
     threshold_changed = QtCore.Signal(float)
     channel_changed = QtCore.Signal()
     audio_settings_changed = QtCore.Signal(object)
+    bandpass_settings_requested = QtCore.Signal(object)
 
     def __init__(self, parent=None, callback=None, region_changed_callback=None, position_changed_callback=None) -> None:
-        super().__init__(parent=parent)
+        super().__init__(parent=parent, axisItems={"left": InsideYTickAxis()})
         if QtWidgets.QApplication.platformName() != "offscreen":
             self.useOpenGL(True)
         self.setMinimumHeight(60)
@@ -1376,7 +1391,7 @@ class WaveformPane(pg.PlotWidget):
         self.showGrid(x=True, y=True, alpha=0.16)
         self.hideAxis("bottom")
         self.setDefaultPadding(0)
-        _configure_y_axis_inside(self.getAxis("left"), "Waveform")
+        configure_y_axis(self.getAxis("left"), "Waveform")
         axis_pen = pg.mkPen(TIMELINE_GRID, width=1)
         for axis_name in ("bottom",):
             axis = self.getAxis(axis_name)
@@ -1418,7 +1433,7 @@ class WaveformPane(pg.PlotWidget):
             pen=pg.mkPen(color="r", width=2, alpha=0.25),
             bounds=[0, None],
             label="Threshold",
-            labelOpts={"position": 0.9},
+            labelOpts={"position": 0.9, "color": TEXT_MUTED},
         )
         self.threshold_line.setZValue(9)
         self.threshold_line.sigPositionChangeFinished.connect(self._on_threshold_line_changed)
@@ -1675,7 +1690,7 @@ class WaveformPane(pg.PlotWidget):
             for line in region.lines:
                 line.setPen(pen)
         if text is not None:
-            pg.InfLineLabel(region.lines[1], text, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
+            pg.InfLineLabel(region.lines[1], text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
         self.addItem(region)
         self._annotation_items.append(region)
         if movable and self.region_changed_callback is not None:
@@ -1689,7 +1704,7 @@ class WaveformPane(pg.PlotWidget):
             line.event_index = event_type
             line.position = x
             if text is not None:
-                pg.InfLineLabel(line, text, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
+                pg.InfLineLabel(line, text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
             self.addItem(line)
             self._annotation_items.append(line)
             if movable and self.position_changed_callback is not None:
@@ -1714,12 +1729,13 @@ class EventBarsView(pg.PlotWidget):
         self.setMinimumHeight(70)
         self.setBackground(TIMELINE_BACKGROUND)
         self.setMouseEnabled(x=False, y=False)
+        self.getViewBox().invertY(True)
         self.setMenuEnabled(False)
         self.getPlotItem().hideButtons()
         self.showGrid(x=True, y=True, alpha=0.16)
         self.setDefaultPadding(0)
         self.setLabel("bottom", "Time", units="s")
-        _configure_y_axis_inside(self.getAxis("left"), "Events")
+        configure_y_axis(self.getAxis("left"), "Events", ticks_inside=True)
         axis_pen = pg.mkPen(TIMELINE_GRID, width=1)
         for axis_name in ("bottom",):
             axis = self.getAxis(axis_name)
@@ -1737,6 +1753,15 @@ class EventBarsView(pg.PlotWidget):
         self._drag = None
         self._playhead = pg.InfiniteLine(pos=0, angle=90, pen=pg.mkPen(TIMELINE_PLAYHEAD, width=1))
         self.addItem(self._playhead)
+        self.lane_scrollbar = QtWidgets.QScrollBar(QtCore.Qt.Vertical, self)
+        self.lane_scrollbar.setObjectName("eventLaneScrollBar")
+        self.lane_scrollbar.setAccessibleName("Annotation lanes")
+        self.lane_scrollbar.setFixedWidth(12)
+        self._lane_scroll_pixels = 0
+        self.lane_scrollbar.valueChanged.connect(self._set_visible_lanes)
+        self.getViewBox().sigResized.connect(self._resize_lane_scrollbar)
+        self._resize_lane_scrollbar()
+        self.getAxis("left").setTicks([[]])
 
     def set_events(
         self,
@@ -1756,8 +1781,12 @@ class EventBarsView(pg.PlotWidget):
             stop_seconds=stop_seconds,
             channel_filter=channel_filter,
         )
-        self._rows = list(self._events.names)
-        self._row_index = {name: index for index, name in enumerate(self._rows)}
+        rows = self._events.names
+        if rows != self._rows:
+            self._rows = rows
+            self._row_index = {name: index for index, name in enumerate(rows)}
+            self.getAxis("left").setTicks([list(enumerate(rows))])
+            self._sync_lane_scrollbar()
         self._colors = dict(colors or {})
         self._selected_ids = set(selected_ids or self._selected_ids)
         self._locked_duration_ids = set(locked_duration_ids or set())
@@ -1770,6 +1799,44 @@ class EventBarsView(pg.PlotWidget):
 
     def set_playhead(self, seconds: float) -> None:
         self._playhead.setPos(float(seconds))
+
+    def _set_visible_lanes(self, first_lane: int) -> None:
+        last_lane = first_lane + self.lane_scrollbar.pageStep() - 1
+        padding = 0.5 + EVENT_TIMELINE_LANE_PADDING
+        self.setYRange(first_lane - padding, last_lane + padding, padding=0)
+
+    def _sync_lane_scrollbar(self) -> None:
+        # Allow one pixel for layout rounding at the default lane height.
+        space = (self.getViewBox().height() + 1) / EVENT_TIMELINE_LANE_HEIGHT - 2 * EVENT_TIMELINE_LANE_PADDING
+        count = max(1, min(int(space), EVENT_TIMELINE_MAX_LANES, len(self._rows)))
+        scroll_limit = max(0, len(self._rows) - count)
+        self.lane_scrollbar.setPageStep(count)
+        self.lane_scrollbar.setRange(0, scroll_limit)
+        self.lane_scrollbar.setVisible(scroll_limit > 0)
+        self.getAxis("left").showLabel(scroll_limit == 0)
+        self._set_visible_lanes(self.lane_scrollbar.value())
+
+    def _resize_lane_scrollbar(self) -> None:
+        # Use the axis gutter so scrolling does not shift the plot's time axis.
+        bounds = self.getViewBox().sceneBoundingRect()
+        top = self.mapFromScene(bounds.topLeft()).y()
+        self.lane_scrollbar.move(1, top)
+        self.lane_scrollbar.setFixedHeight(round(bounds.height()))
+        self._sync_lane_scrollbar()
+
+    def wheelEvent(self, event) -> None:
+        pixels = event.pixelDelta().y()
+        if not self.lane_scrollbar.maximum() or not (pixels or event.angleDelta().y()):
+            super().wheelEvent(event)
+            return
+        if pixels:
+            self._lane_scroll_pixels -= pixels
+            lanes = int(self._lane_scroll_pixels / EVENT_TIMELINE_LANE_HEIGHT)
+            self._lane_scroll_pixels -= lanes * EVENT_TIMELINE_LANE_HEIGHT
+            self.lane_scrollbar.setValue(self.lane_scrollbar.value() + lanes)
+        else:
+            self.lane_scrollbar.event(event)
+        event.accept()
 
     def mousePressEvent(self, event) -> None:
         if event.button() != QtCore.Qt.LeftButton:
@@ -1839,13 +1906,6 @@ class EventBarsView(pg.PlotWidget):
         for item in self._items:
             self.removeItem(item)
         self._items.clear()
-        if self._rows:
-            ticks = [[(index, name) for name, index in self._row_index.items()]]
-            self.getAxis("left").setTicks(ticks)
-            self.setYRange(-0.6, len(self._rows) - 0.4, padding=0)
-        else:
-            self.getAxis("left").setTicks([[]])
-            self.setYRange(-0.5, 0.5, padding=0)
         for record in self._records:
             row = self._row_index.get(record.name)
             if row is None:
@@ -1866,7 +1926,7 @@ class EventBarsView(pg.PlotWidget):
             bar = pg.BarGraphItem(
                 x0=[start],
                 x1=[max(stop, start + 1e-6)],
-                y=[row - 0.34],
+                y=[row],
                 height=[0.68],
                 pen=pg.mkPen(color=color, width=pen_width),
                 brush=pg.mkBrush(*color, alpha),
@@ -1896,10 +1956,10 @@ class EventBarsView(pg.PlotWidget):
         return best
 
     def _row_for_y(self, y_value: float) -> int | None:
-        if not self._rows:
-            return None
         row = int(round(y_value))
-        if row < 0 or row >= len(self._rows):
+        first_lane = self.lane_scrollbar.value()
+        stop = min(len(self._rows), first_lane + self.lane_scrollbar.pageStep())
+        if not first_lane <= row < stop:
             return None
         return row
 
@@ -1934,16 +1994,22 @@ class EventTimelineWidget(QtWidgets.QWidget):
 
     def __init__(self, parent=None, *, show_waveform: bool = True) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(130 if show_waveform else 70)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
         self.events = EventBarsView()
+        max_height = self.height_for_lanes(EVENT_TIMELINE_MAX_LANES)
+        self.events.setMaximumHeight(max_height)
         self.waveform = WaveformPane() if show_waveform else None
         self.splitter = None
         if self.waveform is None:
+            minimum_height = self.height_for_lanes(1)
+            self.setMinimumHeight(minimum_height)
+            self.setMaximumHeight(max_height)
+            self.events.setMinimumHeight(minimum_height)
             layout.addWidget(self.events)
         else:
+            self.setMinimumHeight(130)
             self.events.setXLink(self.waveform)
             self.splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
             self.splitter.setHandleWidth(8)
@@ -1956,6 +2022,14 @@ class EventTimelineWidget(QtWidgets.QWidget):
         self.events.event_selected.connect(self.event_selected.emit)
         self.events.event_changed.connect(self.event_changed.emit)
         self.events.event_created.connect(self.event_created.emit)
+
+    def height_for_lanes(self, lane_count: int) -> int:
+        plot = self.events.getPlotItem()
+        _, top, _, bottom = plot.layout.getContentsMargins()
+        axis_height = plot.getAxis("bottom").minimumHeight()
+        lanes = min(EVENT_TIMELINE_MAX_LANES, max(1, lane_count))
+        lanes_height = EVENT_TIMELINE_LANE_HEIGHT * (lanes + 2 * EVENT_TIMELINE_LANE_PADDING)
+        return int(np.ceil(top + bottom + axis_height + lanes_height))
 
     def set_waveform(
         self,

@@ -116,12 +116,17 @@ def test_mapping_error_can_be_corrected_before_import(qtbot, tmp_path):
 
 @pytest.mark.parametrize("mode", ["merge", "replace", "cancel_wizard", "cancel_mode"])
 def test_viewer_import_opens_wizard_and_preserves_cancelled_annotations(qtbot, tmp_path, monkeypatch, mode):
-    window = gui_app.PSV(_audio_dataset(Events({"old": [[0.1, 0.2, -1]]})))
+    window = gui_app.PSV(
+        _audio_dataset(Events({"old": [[0.1, 0.2, -1]]})),
+        config_manager=gui_app.gui_config.GuiConfigManager(home=tmp_path),
+    )
     qtbot.addWidget(window)
     filename = tmp_path / "labels.csv"
     filename.write_text("label,begin,end\nnew,200,300\n")
     monkeypatch.setattr(gui_app.QtWidgets.QFileDialog, "getOpenFileName", lambda *args: (str(filename), ""))
-    monkeypatch.setattr(window, "_choose_annotation_import_mode", lambda filename: "cancel" if mode == "cancel_mode" else mode)
+    monkeypatch.setattr(
+        gui_app.PSV, "_choose_annotation_import_mode", lambda self, filename: "cancel" if mode == "cancel_mode" else mode
+    )
     dialogs = []
 
     def run_wizard(dialog):

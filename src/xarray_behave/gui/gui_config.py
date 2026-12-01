@@ -96,6 +96,7 @@ WINDOW_FIELDS = {
         {
             "sidebar",
             "workspace",
+            "annotation_sidebar",
             "movie",
             "tracks",
             "waveform",

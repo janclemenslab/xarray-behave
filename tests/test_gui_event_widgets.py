@@ -23,6 +23,7 @@ from xarray_behave.gui.event_widgets import (
     WaveformSettingsDialog,
     records_from_events,
 )
+from xarray_behave.gui.style_profile import TIMELINE_BACKGROUND
 
 
 def _app():
@@ -30,6 +31,20 @@ def _app():
     if app is None:
         app = QtWidgets.QApplication([])
     return app
+
+
+def _drawn_inside_y_tick_labels(axis):
+    picture = QtGui.QPicture()
+    painter = QtGui.QPainter(picture)
+    try:
+        _, marks, labels = axis.generateDrawSpecs(painter)
+    finally:
+        painter.end()
+    assert marks and labels
+    view = axis.linkedView()
+    plot_bounds = view.mapRectToItem(axis, view.boundingRect())
+    assert all(plot_bounds.contains(rect) for rect, _, _ in labels)
+    return [label for _, _, label in labels]
 
 
 def _table_row_count(widget):
@@ -94,6 +109,42 @@ def test_closing_viewer_keeps_widgets_alive_until_qt_deletes_window(tmp_path, qt
     QtCore.QCoreApplication.sendPostedEvents(window, QtCore.QEvent.DeferredDelete)
     assert destroyed == [True]
     assert data_ref() is None
+
+
+def test_compact_dark_style_is_default_even_with_saved_light_theme(tmp_path, qtbot, monkeypatch):
+    settings = QtCore.QSettings(str(tmp_path / "appearance.ini"), QtCore.QSettings.IniFormat)
+    settings.setValue("theme", "white")
+    monkeypatch.setattr(QtCore, "QSettings", lambda *_args: settings)
+    monkeypatch.delenv("XB_COMPACT_UI", raising=False)
+    _app()
+    window = PSV(
+        _audio_dataset({"song": [[0.25, 0.5, 0]]}),
+        config_manager=gui_config.GuiConfigManager(home=tmp_path),
+    )
+    qtbot.addWidget(window)
+    window.resize(1200, 700)
+    assert window.centralWidget().objectName() == "compactWorkspace"
+    assert window.outer_splitter.count() == 2
+    assert window.left_sidebar.isAncestorOf(window.events_table)
+    window._viewer_actions["show_sidebar"].trigger()
+    assert not window.events_table.isVisible()
+    window._viewer_actions["show_event_table"].trigger()
+    assert window.events_table.isVisible()
+
+    header = window.events_table.table.horizontalHeader()
+    width = header.sectionSize(0)
+    edge = QtCore.QPoint(header.sectionViewportPosition(1) - 1, header.height() // 2)
+    target = edge + QtCore.QPoint(25, 0)
+    qtbot.mousePress(header.viewport(), QtCore.Qt.LeftButton, pos=edge)
+    qtbot.mouseMove(header.viewport(), pos=target)
+    qtbot.mouseRelease(header.viewport(), QtCore.Qt.LeftButton, pos=target)
+    assert header.sectionSize(0) == width + 25
+
+    assert "Theme" not in {menu.title() for menu in window.bar.findChildren(QtWidgets.QMenu)}
+    dark = QtGui.QColor(TIMELINE_BACKGROUND)
+    assert window.slice_view.backgroundBrush().color() == dark
+    assert window.event_timeline.events.backgroundBrush().color() == dark
+    assert window.spec_view.ui.graphicsView.backgroundBrush().color() == dark
 
 
 def test_psv_project_panel_is_flat_and_selects_current_recording(tmp_path):
@@ -223,7 +274,8 @@ def test_psv_restores_and_captures_persistent_gui_state(tmp_path):
     )
 
     assert window.event_times.names == ["pulse", "song"]
-    assert window.current_event_name == "song"
+    assert window.current_event_name == "pulse"
+    assert window.preset_panel.current_name() == "pulse"
     assert window._event_preset("pulse").duration_seconds == 0.01
     assert window._event_preset("pulse").editable is False
     assert window.current_channel_name == "Channel 0"
@@ -268,6 +320,88 @@ def _toolbar_action(window, tooltip: str):
         if action.toolTip() == tooltip:
             return action
     raise AssertionError(f"Missing toolbar action {tooltip!r}")
+
+
+@pytest.mark.parametrize("compact, lane_count", [(False, 1), (True, 3)])
+def test_event_timeline_defaults_to_narrow_lanes_on_open_and_enable(tmp_path, qtbot, monkeypatch, compact, lane_count):
+    monkeypatch.setenv("XB_COMPACT_UI", "1" if compact else "0")
+    manager = gui_config.GuiConfigManager(home=tmp_path)
+    manager.config = {"window": {"splitter_sizes": {"timeline": 240}}}
+    events = Events({f"type {index}": [[0.1, 0.2, 0]] for index in range(lane_count)})
+    window = PSV(_audio_dataset(events), config_manager=manager)
+    qtbot.addWidget(window)
+    view = window.event_timeline.events.getViewBox()
+
+    def lane_height():
+        low, high = view.viewRange()[1]
+        return view.height() / (high - low)
+
+    assert lane_height() == pytest.approx(20, abs=1)
+
+    splitter = window.center_splitter
+    splitter.setSizes([200] * splitter.count())
+    assert lane_height() > 25
+    action = _toolbar_action(window, "Show event timeline")
+    action.trigger()
+    assert window.event_timeline.isHidden()
+    action.trigger()
+    assert window.event_timeline.isVisible()
+    assert lane_height() == pytest.approx(20, abs=1)
+
+
+def test_event_timeline_caps_height_and_scrolls_through_annotation_types(tmp_path, qtbot, monkeypatch):
+    monkeypatch.setenv("XB_COMPACT_UI", "1")
+    events = Events({f"type {index:02d}": [[0.1, 0.2, 0]] for index in range(20)})
+    window = PSV(_audio_dataset(events), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    timeline = window.event_timeline
+    plot = timeline.events
+    view = plot.getViewBox()
+    scrollbar = plot.lane_scrollbar
+
+    assert scrollbar.isVisible()
+    assert scrollbar.maximum() == 15
+    assert view.viewRange()[1] == pytest.approx([-0.6, 4.6])
+    assert plot._items[5].dataBounds(1)[0] > view.viewRange()[1][1]
+    height = timeline.height()
+    assert view.height() == pytest.approx(104, abs=1)
+    splitter = window.center_splitter
+    index = splitter.indexOf(timeline)
+    splitter.moveSplitter(splitter.handle(index).y() + height - timeline.minimumHeight(), index)
+    assert scrollbar.maximum() == 19
+    assert view.viewRange()[1] == pytest.approx([-0.6, 0.6])
+    splitter.setSizes([100, 200, 500])
+    assert timeline.height() == height
+    assert scrollbar.maximum() == 15
+
+    pos = plot.mapFromScene(view.sceneBoundingRect().center())
+
+    def scroll(pixels, angle):
+        wheel = QtGui.QWheelEvent(
+            QtCore.QPointF(pos), QtCore.QPointF(plot.viewport().mapToGlobal(pos)),
+            QtCore.QPoint(0, pixels), QtCore.QPoint(0, angle), QtCore.Qt.NoButton,
+            QtCore.Qt.NoModifier, QtCore.Qt.ScrollPhase.ScrollUpdate, False,
+        )
+        QtWidgets.QApplication.sendEvent(plot.viewport(), wheel)
+
+    scroll(0, -120)
+    assert scrollbar.value() > 0
+    scrollbar.setValue(0)
+    scroll(-10, 0)
+    scroll(-10, 0)
+    assert scrollbar.value() == 1
+
+    scrollbar.setValue(scrollbar.maximum())
+    window.update_xy()
+    assert view.viewRange()[1] == pytest.approx([14.4, 19.6])
+    pos = plot.mapFromScene(view.mapViewToScene(QtCore.QPointF(0.15, 19)))
+    with qtbot.waitSignal(plot.event_selected) as selected:
+        qtbot.mouseClick(plot.viewport(), QtCore.Qt.LeftButton, pos=pos)
+    assert selected.args[0][0].name == "type 19"
+
+    window._set_all_preset_visibility(False)
+    assert scrollbar.isHidden()
+    assert scrollbar.value() == 0
 
 
 def test_psv_annotation_toolbar_exposes_and_toggles_view_actions(tmp_path):
@@ -1253,6 +1387,19 @@ def test_waveform_pane_updates_playhead():
     widget.set_playhead(1.5)
 
     assert widget._playhead.value() == 1.5
+
+
+def test_waveform_draws_amplitude_tick_labels_inside_plot(qtbot):
+    widget = WaveformPane()
+    qtbot.addWidget(widget)
+    widget.resize(600, 160)
+    widget.set_waveform(np.array([1.0, 2.0]), np.array([-0.01, 0.01]))
+    widget.show()
+    QtWidgets.QApplication.processEvents()
+
+    axis = widget.getAxis("left")
+    assert "0" in _drawn_inside_y_tick_labels(axis)
+    assert "x0.001" in axis.label.toPlainText()
 
 
 def test_waveform_pane_overlays_other_channels_behind_primary():
@@ -2498,7 +2645,7 @@ def test_spectrogram_settings_dialog_updates_model_live():
     dialog.close()
 
 
-def test_mel_spectrogram_uses_filter_bank_and_labels_frequencies_in_hz():
+def test_spectrogram_draws_frequency_labels_in_hz_in_both_modes(qtbot):
     import librosa
     from types import SimpleNamespace
 
@@ -2510,6 +2657,11 @@ def test_mel_spectrogram_uses_filter_bank_and_labels_frequencies_in_hz():
         fmin=200, fmax=7000, spec_denoise=False, spec_levels=[None, None], t0=0,
     )
     widget = views.SpecView(model=model, callback=lambda *args: None)
+    qtbot.addWidget(widget)
+    widget.resize(600, 300)
+    widget.show()
+    QtWidgets.QApplication.processEvents()
+
     widget.update_spec(x, y)
     expected = librosa.feature.melspectrogram(
         y=y, sr=16_000, n_fft=2048, win_length=512, hop_length=256,
@@ -2521,10 +2673,12 @@ def test_mel_spectrogram_uses_filter_bank_and_labels_frequencies_in_hz():
         [float(label) for _, label in ticks],
         librosa.mel_to_hz([value for value, _ in ticks]), rtol=0.005,
     )
+    assert set(_drawn_inside_y_tick_labels(widget.y_axis)) <= {label for _, label in ticks}
     model.spec_mel = False
     widget.update_spec(x, y)
     assert widget.S.shape[0] != 128
     assert widget.y_axis._tickLevels is None
+    assert all(model.fmin <= float(label) <= model.fmax for label in _drawn_inside_y_tick_labels(widget.y_axis))
     widget.close()
 
 
@@ -2567,3 +2721,68 @@ def test_open_audio_with_mel_then_switch_to_linear(tmp_path, qtbot, monkeypatch)
     assert window.spec_view.S.shape[0] != 128
     assert window._config_snapshot()["viewer"]["spectrogram"]["mel"] is False
     dialog.close()
+
+
+def test_audio_bandpass_settings_recompute_from_original_samples(tmp_path, qtbot, monkeypatch):
+    import soundfile as sf
+    from scipy import signal
+
+    rate = 1000
+    t = np.arange(3000) / rate
+    raw = 0.4 * (np.sin(2 * np.pi * 60 * t) + np.sin(2 * np.pi * 200 * t))
+    path = tmp_path / "tones.wav"
+    sf.write(path, raw, rate, subtype="DOUBLE")
+    manager = gui_config.GuiConfigManager(home=tmp_path / "home")
+    window = gui_app.MainWindow.from_file(
+        str(path), skip_dialog=True, spec_freq_min=35, spec_freq_max=100, config_manager=manager
+    )
+    qtbot.addWidget(window)
+    window.t0 = 1500
+
+    def expected(low, high):
+        sos = signal.butter(5, (low, high), "bandpass", fs=rate, output="sos")
+        return signal.sosfiltfilt(sos, raw)[window.time0:window.time1]
+
+    np.testing.assert_allclose(window.y, expected(35, 100), atol=1e-7)
+    assert window._audio_source_path() is None
+
+    def adjust_cutoffs(dialog):
+        assert dialog.enabled.isChecked()
+        assert dialog.lower_cutoff.value() == 35
+        assert dialog.upper_cutoff.value() == 100
+        apply = dialog.findChild(QtWidgets.QDialogButtonBox).button(QtWidgets.QDialogButtonBox.Apply)
+        dialog.lower_cutoff.setValue(170)
+        apply.click()
+        assert "lower < upper" in dialog.error.text()
+        np.testing.assert_allclose(window.y, expected(35, 100), atol=1e-7)
+
+        dialog.upper_cutoff.setValue(230)
+        apply.click()
+        assert dialog.error.isHidden()
+        np.testing.assert_allclose(window.y, expected(170, 230), atol=1e-7)
+        np.testing.assert_array_equal(
+            window._audio_window_data(window.time0, window.time1, all_channels=False), window.y
+        )
+        assert window.t0 == 1500
+        assert (window.fmin, window.fmax) == (35, 100)
+
+        dialog.enabled.setChecked(False)
+        apply.click()
+        np.testing.assert_allclose(window.y, raw[window.time0:window.time1], atol=1e-7)
+        assert window._audio_source_path() == path
+        return QtWidgets.QDialog.Rejected
+
+    monkeypatch.setattr(view_dialog.AudioBandpassDialog, "exec", adjust_cutoffs)
+    next(action for action in window.view_audio.actions() if action.text() == "Band-pass Filter…").trigger()
+
+    def reopen_from_waveform(dialog):
+        assert dialog.parent() is settings
+        assert not dialog.enabled.isChecked()
+        return QtWidgets.QDialog.Rejected
+
+    window.slice_view.settings_button.click()
+    settings = window.slice_view._settings_dialog
+    monkeypatch.setattr(view_dialog.AudioBandpassDialog, "exec", reopen_from_waveform)
+    buttons = settings.findChild(QtWidgets.QDialogButtonBox)
+    next(button for button in buttons.buttons() if button.text() == "Band-pass Filter…").click()
+    settings.reject()

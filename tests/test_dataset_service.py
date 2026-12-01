@@ -7,7 +7,7 @@ import scipy.signal as signal
 import xarray as xr
 
 from xarray_behave import _dataset_service as dataset_service, annot
-from xarray_behave._audio_filter import filtered_blocks
+from xarray_behave._audio_filter import bandpass_audio, filtered_blocks
 from xarray_behave.gui import project
 
 
@@ -35,7 +35,7 @@ def test_daq_bandpass_reads_only_requested_blocks_and_reuses_channels(tmp_path, 
         return result
 
     monkeypatch.setattr(h5py.Dataset, "__getitem__", record_read)
-    form = dict(filter_song="yes", f_low=10, f_high=200, annotation_path="", target_samplingrate=200)
+    form = dict(annotation_path="", target_samplingrate=200)
     if open_folder:
         form.update(ignore_tracks=True, ignore_song=False, video_filename="", daq_filename="",
                     fix_fly_indices=False, init_annotations=False)
@@ -45,15 +45,16 @@ def test_daq_bandpass_reads_only_requested_blocks_and_reuses_channels(tmp_path, 
         ds = dataset_service.assemble_from_file(str(path), form)
 
     assert isinstance(ds.song_raw.data, da.Array)
+    filtered = bandpass_audio(ds.song_raw.data, rate, (10, 200))
     assert not reads
     # A jump near the end must skip the intervening audio.
-    np.testing.assert_allclose(ds.song_raw[80_100:80_200, 0], expected[80_100:80_200, 0], atol=1e-9)
+    np.testing.assert_allclose(filtered[80_100:80_200, 0], expected[80_100:80_200, 0], atol=1e-9)
     assert reads and all(key.start >= 70_000 for key in reads)
     reads.clear()
-    np.testing.assert_allclose(ds.song_raw[80_150:80_250, 1], expected[80_150:80_250, 1], atol=1e-9)
+    np.testing.assert_allclose(filtered[80_150:80_250, 1], expected[80_150:80_250, 1], atol=1e-9)
     assert not reads
-    np.testing.assert_allclose(ds.song_raw[:5030], expected[:5030], atol=1e-9)
-    np.testing.assert_allclose(ds.song_raw[-10:], expected[-10:], atol=1e-9)
+    np.testing.assert_allclose(filtered[:5030], expected[:5030], atol=1e-9)
+    np.testing.assert_allclose(filtered[-10:], expected[-10:], atol=1e-9)
     np.testing.assert_array_equal(ds.non_song_raw[:50], raw[:50, [0, 2]])
 
 
