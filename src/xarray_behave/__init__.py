@@ -1,6 +1,6 @@
 """xarray tools for behavioral data."""
 
-__version__ = "0.38.0a4"
+__version__ = "0.38.0a5"
 
 import os
 

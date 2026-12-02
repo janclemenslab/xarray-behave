@@ -5436,6 +5436,9 @@ def main(
         skip_dialog (bool): If True, skips the loading dialog and goes straight to the data view.
         is_das (bool): reduced GUI for audio only data
     """
+    if source and not os.path.exists(source):
+        raise SystemExit(f"File or directory not found: {source}")
+
     surface_format = QtGui.QSurfaceFormat.defaultFormat()
     surface_format.setSwapInterval(0)  # Avoid a refresh-rate wait on each waveform update.
     QtGui.QSurfaceFormat.setDefaultFormat(surface_format)
@@ -5451,8 +5454,6 @@ def main(
         else:
             mainwin = MainWindow(media_manifest=manifest)
         mainwin.show()
-    elif not os.path.exists(source):
-        logger.info(f"{source} does not exist - skipping.")
     elif not is_das and source.lower().endswith(project_model.PROJECT_SUFFIX):
         mainwin = MainWindow.open_project(filename=source)
     elif (

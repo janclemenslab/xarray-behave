@@ -16,7 +16,7 @@ dependencies = [
        'zarr<3',
        'dask',
        'pandas',
-       'xarray',
+       'xarray<2026.9',  # Newer xarray releases require Zarr 3 for Zarr IO.
        'numba',
        'numpy',
        'scipy>1.9',

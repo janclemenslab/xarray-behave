@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import xarray as xr
 
 from xarray_behave import annot
@@ -45,6 +46,20 @@ class _FakeForm:
 class _FakeDialog:
     def __init__(self, *args, **kwargs):
         self.form = _FakeForm()
+
+
+def test_main_das_missing_source_exits_before_starting_qt(tmp_path, monkeypatch):
+    missing = tmp_path / "missing.wav"
+
+    def unexpected_qapp():
+        pytest.fail("A missing source should be rejected before starting Qt")
+
+    monkeypatch.setattr(gui_app.pg, "mkQApp", unexpected_qapp)
+
+    with pytest.raises(SystemExit) as exc:
+        gui_app.main_das(str(missing), skip_dialog=True)
+
+    assert exc.value.code == f"File or directory not found: {missing}"
 
 
 def test_main_das_opens_single_audio_file(tmp_path, monkeypatch):
