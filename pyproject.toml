@@ -1,13 +1,10 @@
-[build-system]
-requires = ["flit_core >=3.2"]
-build-backend = "flit_core.buildapi"
-
 [project]
 name = "xarray-behave"
 authors = [{ name = "Jan Clemens", email = "clemensjan@googlemail.com" }]
 classifiers = ["License :: OSI Approved :: Apache Software License"]
 dynamic = ["version", "description"]
 requires-python = ">=3.12"
+readme = "README.md"
 dependencies = [
        'defopt==6.3',
        'h5py',
@@ -26,7 +23,6 @@ dependencies = [
        'pyqtgraph>=0.13.4',
        'qtpy',
 ]
-readme = "README.md"
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-qt", "flit"]
@@ -35,11 +31,12 @@ dev = ["pytest", "pytest-qt", "flit"]
 source = "https://github.com/janclemenslab/xarray-behave"
 documentation = "https://janclemenslab.org/das-alpha/"
 
+[build-system]
+requires = ["flit_core >=3.2"]
+build-backend = "flit_core.buildapi"
+
 [tool.flit.module]
 name = "xarray_behave"
-
-[tool.flit.sdist]
-include = ["scripts/fix_camera_timestamps.py", "tests/test_fix_camera_timestamps.py"]
 
 [tool.pytest.ini_options]
 minversion = "6.0"
