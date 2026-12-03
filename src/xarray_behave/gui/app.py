@@ -6,7 +6,6 @@
 import os
 import sys
 import logging
-import inspect
 from pathlib import Path
 from functools import partial
 
@@ -261,11 +260,11 @@ class _DatasetBuildWorker(QtCore.QObject):
     @QtCore.Slot()
     def run(self):
         try:
-            from das.data.dataset_builder import make_training_dataset
+            from das.data.training_package import export_training_package
 
-            self.result = make_training_dataset(
+            self.result = export_training_package(
                 self.values["data_folder"],
-                self.values["store_folder"],
+                self.values["destination"],
                 split_by=self.values["split_by"],
                 validation_fraction=self.values["validation_fraction"],
                 test_fraction=self.values["test_fraction"],
@@ -353,7 +352,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _build_das_menu(self):
         self.das_menu = self.bar.addMenu("DAS")
-        self._add_keyed_menuitem(self.das_menu, "Make dataset for training", self.das_make, None)
+        self._add_keyed_menuitem(self.das_menu, "Export training package...", self.export_training_package, None)
         self._add_keyed_menuitem(self.das_menu, "Train", self.das_train, None)
         self._add_keyed_menuitem(self.das_menu, "Predict", self.das_predict, None)
 
@@ -983,7 +982,7 @@ class MainWindow(QtWidgets.QMainWindow):
             from das.gui_app import DASConformerWindow
         except ImportError as e:
             logger.exception(e)
-            logger.info("   Failed to import das-conformer. Install it in the current environment to use DAS.")
+            QtWidgets.QMessageBox.warning(self, "DAS unavailable", f"Install das[gui] to train or predict.\n{e}")
             return None
 
         current_audio_provider = self._das_current_audio if use_current_audio and self._has_current_das_audio() else None
@@ -996,22 +995,12 @@ class MainWindow(QtWidgets.QMainWindow):
         }
         if startup_config is not None:
             window_kwargs["startup_config"] = startup_config
-        das_signature = inspect.signature(DASConformerWindow)
-        accepts_extra_kwargs = any(
-            parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in das_signature.parameters.values()
-        )
-        if current_audio_provider is not None and (
-            accepts_extra_kwargs or "current_duration_provider" in das_signature.parameters
-        ):
-            window_kwargs["current_duration_provider"] = self._das_current_audio_duration
-        if current_audio_provider is not None and (
-            accepts_extra_kwargs or "annotated_region_provider" in das_signature.parameters
-        ):
-            window_kwargs["annotated_region_provider"] = self._das_annotated_regions
-        if current_audio_provider is not None and (
-            accepts_extra_kwargs or "current_annotations_provider" in das_signature.parameters
-        ):
-            window_kwargs["current_annotations_provider"] = self._das_current_annotations
+        if current_audio_provider is not None:
+            window_kwargs.update(
+                current_duration_provider=self._das_current_audio_duration,
+                annotated_region_provider=self._das_annotated_regions,
+                current_annotations_provider=self._das_current_annotations,
+            )
         window = DASConformerWindow(**window_kwargs)
         window.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         if not hasattr(self, "_das_windows"):
@@ -1034,24 +1023,24 @@ class MainWindow(QtWidgets.QMainWindow):
         del qt_keycode
         self._open_das_window("train", use_current_audio=True)
 
-    def das_make(self, qt_keycode=None):
+    def export_training_package(self, qt_keycode=None):
         del qt_keycode
         data_folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Select annotated audio folder")
         if not data_folder:
             return
         dialog = YamlDialog(
-            yaml_file=package_dir + "/gui/forms/das_make.yaml",
+            yaml_file=package_dir + "/gui/forms/training_package.yaml",
             parent=self,
-            title="Make dataset for training",
+            title="Export training package",
         )
         dialog.form.fields["data_folder"].setText(data_folder)
-        dialog.form.fields["store_folder"].setText(os.path.normpath(data_folder) + ".npy")
+        dialog.form.fields["destination"].setText(os.path.normpath(data_folder) + ".h5")
         if dialog.exec_() != QtWidgets.QDialog.Accepted:
             return
 
         values = dialog.form.get_form_data()
         app = QtWidgets.QApplication.instance()
-        progress = QtWidgets.QProgressDialog("Creating training dataset...", "", 0, 0)
+        progress = QtWidgets.QProgressDialog("Exporting training package...", "", 0, 0)
         progress.setCancelButton(None)
         progress.setWindowTitle("DAS")
         progress.show()
@@ -1068,7 +1057,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if worker.error is not None:
                 QtWidgets.QMessageBox.critical(None, "Dataset creation failed", worker.error)
             else:
-                QtWidgets.QMessageBox.information(None, "Dataset created", f"Saved dataset to {worker.result}")
+                QtWidgets.QMessageBox.information(None, "Training package exported", f"Copy this file to your cluster:\n{worker.result}")
             app._das_dataset_jobs.remove(job)
             progress.deleteLater()
 

@@ -1,17 +1,18 @@
 main:
 - type: text
-  text: Create a DAS training dataset from audio files and their annotation CSV files.
+  text: Export saved annotated recordings for native DAS training on another machine.
 
 - name: data_folder
   label: Data folder
   type: file_dir
   default: ""
 
-- name: store_folder
-  label: Dataset folder
-  type: file_dir
+- name: destination
+  label: Training package
+  type: file_save
+  filter: "HDF5 (*.h5 *.hdf5)"
   default: ""
-  help: New folder for the train, validation, and test data. An existing folder will not be overwritten.
+  help: Choose a new HDF5 file for the audio, labels, and splits.
 
 - name: split_by
   label: Split by
@@ -43,6 +44,6 @@ main:
   range: 0,2147483647
 
 - name: create
-  label: Create dataset
+  label: Export
   type: button
   default: main action

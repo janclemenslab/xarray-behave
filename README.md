@@ -8,9 +8,9 @@ conda activate xb
 uv pip install xarray-behave==0.38.0a6
 ```
 
-Existing zipped Zarr datasets still open. Dataset exports use Zarr format 2 for compatibility with older readers.
+The GUI saves and opens recording archives in zipped Zarr format 3.
 
-See `demo.ipynb` for usage examples.
+See [the demo](doc/demo.ipynb) for usage examples.
 
 ## GUI configuration
 

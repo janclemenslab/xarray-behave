@@ -1,5 +1,4 @@
 from pathlib import Path
-from shutil import copyfile
 from zipfile import ZipFile
 
 import numpy as np
@@ -13,21 +12,31 @@ from xarray_behave.io.poses import DeepPoseKit
 FIXTURES = Path(__file__).parent / "fixtures" / "zarr2"
 
 
+@pytest.fixture
+def recording(tmp_path):
+    path = tmp_path / "recording.zarr"
+    ds = xr.Dataset(
+        {"song_raw": (("sampletime", "channels"), np.arange(12, dtype=np.float32).reshape(6, 2)),
+         "song_events": (("time", "event_types"), [[1, 0], [0, 0], [0, 1]])},
+        coords={"event_types": ["pulse", "sine"], "channels": [0, 1]},
+    )
+    ds.song_events.attrs["event_times"] = {"pulse": [0.0]}
+    xb.save(path, ds)
+    assert "event_times" in ds.song_events.attrs
+    return path
+
+
 @pytest.mark.parametrize("lazy", [False, True])
 @pytest.mark.parametrize("use_temp", [False, True])
-def test_load_zarr2_recording(lazy, use_temp):
-    with xb.load(FIXTURES / "recording.zarr", lazy=lazy, use_temp=use_temp) as ds:
-        assert ds.attrs["datename"] == "legacy_recording"
+def test_load_recording(recording, lazy, use_temp):
+    with xb.load(recording, lazy=lazy, use_temp=use_temp) as ds:
         assert list(ds.event_types.values) == ["pulse", "sine"]
         assert (ds.song_raw.chunks is not None) == lazy
         np.testing.assert_array_equal(ds.song_raw.values, np.arange(12, dtype=np.float32).reshape(6, 2))
         np.testing.assert_array_equal(ds.song_events.values, [[1, 0], [0, 0], [0, 1]])
 
 
-def test_gui_can_read_and_overwrite_an_open_zarr2_archive(tmp_path):
-    recording = tmp_path / "recording.zarr"
-    copyfile(FIXTURES / "recording.zarr", recording)
-
+def test_gui_can_read_and_overwrite_an_open_archive(recording):
     with _dataset_service.load_from_zarr(str(recording), {"lazy": True}) as opened:
         assert opened.song_raw.chunks is not None
         updated = opened.isel(channels=[0])
@@ -39,8 +48,7 @@ def test_gui_can_read_and_overwrite_an_open_zarr2_archive(tmp_path):
 
     with ZipFile(recording) as archive:
         names = archive.namelist()
-        assert ".zgroup" in names
-        assert "channels/0" in names
+        assert "zarr.json" in names
         assert len(names) == len(set(names))
 
 

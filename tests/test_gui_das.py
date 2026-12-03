@@ -50,7 +50,7 @@ def test_das_gui_starts_with_single_file_actions(qtbot):
     assert "Open etho folder" in labels
     assert "Import folder as project" not in labels
     assert "Open project" not in labels
-    assert "Make dataset for training" in [action.text() for action in window.das_menu.actions()]
+    assert "Export training package..." in [action.text() for action in window.das_menu.actions()]
 
 
 def test_das_empty_startup_opens_annotation_workspace(qtbot, monkeypatch, tmp_path):
@@ -181,27 +181,27 @@ def test_make_dataset_action_runs_builder_without_blocking_gui(qtbot, monkeypatc
     qtbot.addWidget(window)
     source = tmp_path / "recordings"
     source.mkdir()
-    destination = tmp_path / "dataset"
+    destination = tmp_path / "dataset.h5"
     notices = []
     message_threads = []
 
     def accept_dialog(dialog):
-        assert dialog.form.fields["store_folder"].text() == str(source) + ".npy"
+        assert dialog.form.fields["destination"].text() == str(source) + ".h5"
         labels = dialog.form.findChildren(gui_app.QtWidgets.QLabel)
-        assert any(label.text() == "Create a DAS training dataset from audio files and their annotation CSV files." for label in labels)
+        assert any(label.text() == "Export saved annotated recordings for native DAS training on another machine." for label in labels)
         assert "text" not in dialog.form.get_form_data()
         assert dialog.form.fields["data_folder"].isEnabled()
-        assert dialog.form.fields["store_folder"].isEnabled()
+        assert dialog.form.fields["destination"].isEnabled()
         next(button for button in dialog.form.findChildren(gui_app.QtWidgets.QPushButton)
-             if button.text() == "Select Dataset folder").click()
+             if button.text() == "Select Training package").click()
         return gui_app.QtWidgets.QDialog.Accepted
 
-    builder = ModuleType("das.data.dataset_builder")
-    builder.make_training_dataset = lambda *args, **kwargs: notices.append((args, kwargs)) or args[1]
-    monkeypatch.setitem(sys.modules, "das.data.dataset_builder", builder)
+    builder = ModuleType("das.data.training_package")
+    builder.export_training_package = lambda *args, **kwargs: notices.append((args, kwargs)) or args[1]
+    monkeypatch.setitem(sys.modules, "das.data.training_package", builder)
     monkeypatch.setattr(gui_app.YamlDialog, "exec_", accept_dialog)
-    folder_choices = iter((str(source) + "/", str(destination)))
-    monkeypatch.setattr(gui_app.QtWidgets.QFileDialog, "getExistingDirectory", lambda *args, **kwargs: next(folder_choices))
+    monkeypatch.setattr(gui_app.QtWidgets.QFileDialog, "getExistingDirectory", lambda *args, **kwargs: str(source) + "/")
+    monkeypatch.setattr(gui_app.QtWidgets.QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(destination), ""))
     app = gui_app.QtWidgets.QApplication.instance()
     monkeypatch.setattr(
         gui_app.QtWidgets.QMessageBox,
@@ -209,7 +209,7 @@ def test_make_dataset_action_runs_builder_without_blocking_gui(qtbot, monkeypatc
         lambda *args: message_threads.append(gui_app.QtCore.QThread.currentThread() == app.thread()),
     )
 
-    window.das_make()
+    next(action for action in window.das_menu.actions() if action.text() == "Export training package...").trigger()
     qtbot.waitUntil(lambda: not app._das_dataset_jobs)
 
     assert notices == [((str(source) + "/", str(destination)),

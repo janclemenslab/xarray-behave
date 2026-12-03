@@ -6,13 +6,6 @@ should return:
     samplerate: Optional[float]
 """
 
-# [x] daq.h5
-# [x] wav, ....
-# [x] npz, npy
-# [x] generic audio (pysoundfile)
-# [ ] npy_dir
-# [ ] mmap (Bartul)
-
 import h5py
 import os
 import numpy as np
@@ -139,56 +132,29 @@ class Ethodrome(io.BaseProvider):
         if filename is None:
             filename = self.path
 
-        if song_channels is None:
-            with h5py.File(filename, mode="r") as f:
-                if "song_channels" in f:
-                    song_channels = np.asarray(f["song_channels"][:])
-            if song_channels is None:  # the first 16 channels in the data are the mic recordings
-                song_channels = np.arange(16)
+        cache = dict(rdcc_w0=0, rdcc_nbytes=100 * 1024**2, rdcc_nslots=50000) if lazy else {}
+        file = h5py.File(filename, "r", **cache)
+        try:
+            samples = file["samples"]
+            if song_channels is None:
+                song_channels = file["song_channels"][:] if "song_channels" in file else np.arange(16)
+            channels = np.asarray(song_channels, dtype=int)
+            channels = channels[channels < samples.shape[1]]
+            if lazy:
+                import dask.array as da
 
-        non_song = None
-        samplerate = None
-        if lazy:
-            f = h5py.File(filename, mode="r", rdcc_w0=0, rdcc_nbytes=100 * (1024**2), rdcc_nslots=50000)
-            # convert to dask array since this allows lazily evaluated indexing...
-            import dask.array as daskarray
-
-            # The viewer reads all microphones for a time window. Read their interleaved samples together.
-            da = daskarray.from_array(f["samples"], chunks=(10000, -1))
-
-            # FIXME: code in "if" and in "else" is identical - refactor to function
-            nb_channels = f["samples"].shape[1]
-            song_channels = song_channels[song_channels < nb_channels]
-            song = da[:, song_channels]
+                # The viewer reads the interleaved microphones together for each time window.
+                samples = da.from_array(samples, chunks=(10000, -1))
+            song = samples[:, channels]
+            non_song = None
             if return_nonsong_channels:
-                non_song_channels = list(set(range(nb_channels)) - set(song_channels))
-                non_song = da[:, non_song_channels]
-
-            if "rate" in f.attrs:
-                samplerate = f.attrs["rate"]
-            elif "rate" in f["samples"].attrs:
-                samplerate = f["samples"].attrs["rate"]
-            else:
-                logger.info("   No sampling rate information in daq.h5 file - setting samplerate to default 10_000Hz.")
-                samplerate = 10_000
-        else:
-            with h5py.File(filename, "r") as f:
-                da = f["samples"]
-                nb_channels = f["samples"].shape[1]
-                song_channels = song_channels[song_channels < nb_channels]
-                song = da[:, song_channels]
-                if return_nonsong_channels:
-                    non_song_channels = list(set(range(nb_channels)) - set(song_channels))
-                    non_song = da[:, non_song_channels]
-
-                if "rate" in f.attrs:
-                    samplerate = f.attrs["rate"]
-                elif "rate" in f["samples"].attrs:
-                    samplerate = f["samples"].attrs["rate"]
-                else:
-                    logger.info("   No sampling rate information in daq.h5 file - setting samplerate to default 10_000Hz.")
-                    samplerate = 10_000
-
+                non_song = samples[:, np.setdiff1d(np.arange(samples.shape[1]), channels)]
+            samplerate = file.attrs.get("rate", file["samples"].attrs.get("rate", 10_000))
+        except BaseException:
+            file.close()
+            raise
+        if not lazy:
+            file.close()
         return song, non_song, samplerate
 
 

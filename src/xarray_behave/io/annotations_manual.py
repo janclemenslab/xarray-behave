@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import scipy.io
 from typing import Optional
-from .. import io, annot, xarray_behave, event_utils
+from .. import io, annot, event_utils
 
 logger = logging.getLogger(__name__)
 
@@ -156,20 +156,15 @@ class Manual_xb_zarr(io.BaseProvider):
         if filename is None:
             filename = self.path
 
-        manual_events_ds = xarray_behave.load(filename)
+        from zarr.storage import ZipStore
+        import xarray as xr
 
-        if "event_categories" not in manual_events_ds:
-            event_categories_list = event_utils.infer_event_categories_from_traces(manual_events_ds.song_events.data)
-
-            manual_events_ds = manual_events_ds.assign_coords({"event_categories": (("event_types"), event_categories_list)})
-
-        event_seconds = event_utils.detect_events(manual_events_ds)
-
-        event_categories = {}
-        for typ in manual_events_ds.event_types.data:
-            event_categories[typ] = "event"
-
-        return event_seconds, event_categories
+        with ZipStore(filename, mode="r") as store, xr.open_zarr(store) as ds:
+            ds = ds[["song_events"]].load()
+            if ds.event_types.dtype.kind == "S":
+                ds = ds.assign_coords(event_types=ds.event_types.astype(str))
+            event_seconds = event_utils.detect_events(ds)
+        return event_seconds, dict.fromkeys(event_seconds, "event")
 
 
 @io.register_provider

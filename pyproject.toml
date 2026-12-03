@@ -30,7 +30,7 @@ dependencies = [
 readme = "README.md"
 
 [project.optional-dependencies]
-dev = ["pytest", "flit"]
+dev = ["pytest", "pytest-qt", "flit"]
 
 [project.urls]
 source = "https://github.com/janclemenslab/xarray-behave"
@@ -47,7 +47,9 @@ minversion = "6.0"
 testpaths = ["tests"]
 
 [tool.ruff]
-extend-select = ["C4", "NPY", "PD", "TCH"]
-ignore = ["E501"]
 show-fixes = true
 line-length = 196
+
+[tool.ruff.lint]
+extend-select = ["C4", "NPY", "PD", "TC"]
+ignore = ["E501"]

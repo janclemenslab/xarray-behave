@@ -4,10 +4,6 @@ import pytest
 from xarray_behave import io, loaders
 
 
-def test_call():
-    io
-
-
 def test_fix_keys_renames_legacy_keys_without_mutating_iteration():
     fixed = loaders.fix_keys({"aggression_manu": [1], "vibration_manua": [2]})
 

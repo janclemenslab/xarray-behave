@@ -2,6 +2,7 @@ import numpy as np
 import h5py
 import pytest
 import soundfile as sf
+import xarray as xr
 import xarray_behave as xb
 from xarray_behave.gui import modern_video
 
@@ -10,8 +11,13 @@ def _write_timestamps(path, rows):
     np.savetxt(path, rows, delimiter=",", header="index,timestamp", comments="")
 
 
-def test_discover_default_manifest_finds_current_scheme():
-    files = xb.discover("localhost-20210629_171532", root="tests/data")
+def test_discover_default_manifest_finds_current_scheme(tmp_path):
+    for subdir, suffixes in (("dat", ("_daq.h5", ".mp4", "_ball.mp4")), ("res", ("_tracks.csv",))):
+        folder = tmp_path / subdir / "session"
+        folder.mkdir(parents=True)
+        for suffix in suffixes:
+            (folder / f"session{suffix}").touch()
+    files = xb.discover("session", root=str(tmp_path))
 
     assert files["audio"]["main"]["path"].endswith("_daq.h5")
     assert files["video"]["camera"]["path"].endswith(".mp4")
@@ -202,10 +208,14 @@ def test_assemble_media_uses_rate_overrides_and_embedded_daq_timestamps(monkeypa
 
 
 def test_resample_aligns_native_tracks():
-    files = xb.discover("localhost-20210629_171532", root="tests/data")
-    ds = xb.assemble(files, lazy_load_audio=True)
-
-    assert ds.body_positions.dims[0] == "frame_number"
+    frames = np.arange(20)
+    ds = xr.Dataset(
+        {"body_positions": (("frame_number", "flies"), frames[:, None].astype(float),
+                            {"spatial_units": "pixels", "pixel_size_mm": 1.0})},
+        coords={"frame_number": frames, "flies": [0], "frametimes": ("frame_number", frames / 25),
+                "framesamples": ("frame_number", frames * 40),
+                "camera_frame_time": ("camera_frame_number", frames / 25)},
+    )
 
     resampled = xb.resample(ds, target_sampling_rate=100)
 

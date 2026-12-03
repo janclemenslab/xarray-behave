@@ -55,15 +55,6 @@ def _as_start_stop_rows(event_data):
     return rows[:, :2]
 
 
-def infer_event_categories_from_traces(data):
-    """Return legacy event categories for trace columns.
-
-    Args:
-        data ([type]): binary matrix [samples x events]
-    """
-    return ["event"] * data.shape[1]
-
-
 def update_traces(ds, event_times):
     """Slightly redundant with eventtimes_to_traces but
     will add populate new events.

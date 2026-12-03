@@ -462,10 +462,13 @@ class FormBuilderLayout(QtWidgets.QFormLayout):
         def select_file(*args, x=field):
             if item["type"] == "file_dir":
                 filename = QtWidgets.QFileDialog.getExistingDirectory(None, caption="Select " + item["label"])
+            elif item["type"] == "file_save":
+                filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+                    None, "Export to", x.text(), item.get("filter", "Any File (*.*)")
+                )
             else:
-                filter = item.get("filter", "Any File (*.*)")
                 filename, _ = QtWidgets.QFileDialog.getOpenFileName(
-                    None, caption="Open File", dir=x.property("browse_directory") or "", filter=filter
+                    None, caption="Open File", dir=x.property("browse_directory") or "", filter=item.get("filter", "Any File (*.*)")
                 )
             if len(filename):
                 x.setText(filename)

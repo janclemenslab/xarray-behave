@@ -75,11 +75,8 @@ and swap into y/x before returning arrays.
   - `assemble_metrics(...)` computes absolute and relative behavioral features
     from poses or body tracking.
   - `convert_spatial_units(...)` mutates dataset arrays in place.
-  - `save(...)` writes a zipped zarr store using `zarr.ZipStore`; it removes
-    dict-valued `song_events.attrs["event_times"]` before saving because xarray
-    cannot serialize that attr.
-  - `load(...)` opens zipped zarr stores, optionally copying to a temp store and
-    normalizing byte-string coordinates.
+  - `save(...)` stages a Zarr v3 store and atomically replaces the recording ZIP.
+  - `load(...)` opens the recording ZIP and can unpack it for lazy editing.
 
 - `src/xarray_behave/annot.py`
   - `Events` is the annotation container used across assembly and GUI code.
@@ -100,8 +97,6 @@ and swap into y/x before returning arrays.
   - Converts between binary `song_events` traces and event-time dictionaries.
   - Connected runs in binary traces become event start/stop rows. Single-sample
     runs become point events with `start == stop`.
-  - Category inference helpers are legacy shims and return `"event"` for every
-    event type.
   - `eventtimes_to_traces(...)` updates existing event names only.
   - `update_traces(...)` rebuilds traces and can add new events.
 
@@ -276,12 +271,7 @@ conda run -n das-conformer python -m pytest -q tests/test_gui_utils.py tests/tes
 conda run -n das-conformer python -m pytest -q tests/test_imports.py tests/test_io.py
 ```
 
-Assembly tests in `tests/test_assemble.py` and
-`tests/test_assemble_metrics.py` use fixture data paths under `tests/data`.
-They are closer to smoke tests than strict structure assertions.
-
-The GitHub Actions workflow only runs import/IO/samplestamp smoke tests after
-creating an env from `env/xb.yml`.
+The assembly and metrics tests use small, synthetic recordings.
 
 ## Common Change Patterns
 

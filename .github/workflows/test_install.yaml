@@ -1,17 +1,12 @@
 name: Test install
 
 on:
+  pull_request:
+    branches: [alpha]
   release:
     types:
       - published
   workflow_dispatch:
-    inputs:
-      logLevel:
-        description: 'Log level'
-        required: true
-        default: 'warning'
-      tags:
-        description: 'manual run'
 
 jobs:
   test:
@@ -20,6 +15,10 @@ jobs:
       fail-fast: False
       matrix:
         os: [ubuntu-latest, windows-latest, macOS-latest]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTEST_QT_API: pyside6
+      MPLBACKEND: Agg
     defaults:  # https://github.com/marketplace/actions/setup-miniconda#use-a-default-shell
       run:
         shell: bash -l {0}
@@ -41,4 +40,4 @@ jobs:
         uv pip install ".[dev]"
         python -c "import xarray_behave; print(xarray_behave.__version__)"
         python -c "import xarray_behave.gui.app"
-        python -m pytest -q tests/test_imports.py tests/test_io.py tests/test_sampstamps.py tests/test_dataset_service.py tests/test_fix_camera_timestamps.py tests/test_zarr_compatibility.py
+        python -m pytest -q

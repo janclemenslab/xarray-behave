@@ -1,58 +1,20 @@
-import xarray_behave.v1 as xb
-import logging
+import numpy as np
+import xarray as xr
 
-logging.getLogger().setLevel(logging.INFO)
-
-recs = {
-    'rpi9-20210409_093149': {
-        'root': 'tests/data',
-    },
-    'localhost-20210617_113024': {
-        'root': 'tests/data',
-    },
-    'localhost-20181120_144618': {
-        'target_sampling_rate': 100,  # from default of 1_000 to speed things up
-        'root': 'tests/data',
-    },
-    'localhost-20210624_104612': {
-        'root': 'tests/data',
-    },
-    'localhost-20210628_145223': {
-        'dat_path': 'dat',
-        'res_path': 'res',
-        'root': 'tests/data'
-    },
-    'localhost-20210629_171532': {
-        'dat_path': 'dat',
-        'res_path': 'res',
-        'root': 'tests/data'
-    },
-    'Dmel_male': {
-        'dat_path': 'dat',
-        'res_path': 'dat',
-        'root': 'tests/data',
-        'filepath_daq': 'tests/data/dat/Dmel_male.wav',
-        'filepath_annotations': 'tests/data/dat/Dmel_male_annotations.csv'
-    },
-    'Dmel_male2': {
-        'dat_path': 'dat',
-        'res_path': 'dat',
-        'root': 'tests/data',
-        'filepath_daq': 'tests/data/dat/Dmel_male.npz',
-        'filepath_annotations': 'tests/data/dat/Dmel_male_annotations.csv'
-    }
-}
+from xarray_behave import assemble_metrics
 
 
-# TODO: add asserts to ensure results conform to expected ds structure
-def test_assemble2():
-    datenames = list(recs.keys())
-    ii = 2
-    datename = datenames[ii]
-    kwargs = recs[datename]
-    ds = xb.assemble(datename, **kwargs)
-    dm = xb.assemble_metrics(ds)
-
-
-if __name__ == '__main__':
-    test_assemble2()
+def test_tracking_metrics_preserve_distance_between_two_moving_flies():
+    time = np.arange(20)
+    positions = np.zeros((len(time), 2, 2, 2))
+    positions[..., 1] = time[:, None, None]
+    positions[:, 1, :, 0] = 3
+    positions[:, :, 1, 1] += 1
+    ds = xr.Dataset(
+        {"body_positions": (("time", "flies", "bodyparts", "coords"), positions,
+                            {"sampling_rate_Hz": 25, "video_fps": 25})},
+        coords={"bodyparts": ["center", "head"], "time": time / 25, "nearest_frame": ("time", time)},
+    )
+    features = assemble_metrics(ds, smooth_positions=False)
+    np.testing.assert_allclose(features.rel_features.sel(relative_features="distance")[:, 0, 1], 3)
+    np.testing.assert_allclose(features.abs_features.sel(absolute_features="velocity_magnitude"), 1)

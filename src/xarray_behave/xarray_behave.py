@@ -1076,7 +1076,7 @@ def convert_spatial_units(ds: xr.Dataset, to_units: Optional[str] = None, names:
             spatial_units = da.attrs["spatial_units"]
             pixel_size_mm = da.attrs["pixel_size_mm"]
 
-            if pixel_size_mm is np.nan:  # can't convert so skip
+            if not np.isfinite(pixel_size_mm) or pixel_size_mm <= 0:
                 continue
 
             if to_units is not None and spatial_units == to_units:  # already in the correct units so skip
@@ -1113,13 +1113,10 @@ def interp_duplicates(y: np.array) -> np.array:
 
 
 def save(savepath, dataset):
-    """Write a ZIP archive in Zarr format 2 for compatibility with existing readers."""
-    # xarray can't save attrs with dict values.
-    # Delete event_times prior to saving.
-    # Should make event_times a sparse xr.DataArray in the future.
+    """Save a recording as a single-file Zarr v3 archive."""
+    dataset = dataset.copy(deep=False)
     if "song_events" in dataset:
-        if "event_times" in dataset.song_events.attrs:
-            del dataset.song_events.attrs["event_times"]
+        dataset.song_events.attrs.pop("event_times", None)
 
     chunks = dict(dataset.sizes)
     for dim in chunks:
@@ -1132,8 +1129,7 @@ def save(savepath, dataset):
     with TemporaryDirectory(prefix="xb-save-", dir=savepath.parent) as temp:
         store_path = Path(temp) / "store"
         archive_path = Path(temp) / "dataset.zip"
-        # Older readers can return uninitialized values for omitted chunks with a null fill value.
-        dataset.to_zarr(store_path, mode="w", zarr_format=2, write_empty_chunks=True)
+        dataset.to_zarr(store_path, mode="w", zarr_format=3, consolidated=False)
         with ZipFile(archive_path, mode="w") as archive:
             for entry in store_path.rglob("*"):
                 if entry.is_file():
@@ -1141,15 +1137,7 @@ def save(savepath, dataset):
         archive_path.replace(savepath)
 
 
-def _normalize_strings(dataset):
-    """Ensure all keys in coords are proper (unicode?) python strings, not byte strings."""
-    for key, val in dataset.coords.items():
-        if val.dtype == "S16":
-            dataset[key] = [v.decode() for v in val.data]
-    return dataset
-
-
-def load(savepath, lazy: bool = False, normalize_strings: bool = True, use_temp: bool = False):
+def load(savepath, lazy: bool = False, *, use_temp: bool = False):
     """Open a zipped dataset, optionally unpacking it for lazy access while editing."""
     with ExitStack() as storage:
         if use_temp:
@@ -1161,11 +1149,9 @@ def load(savepath, lazy: bool = False, normalize_strings: bool = True, use_temp:
             zarr_store = ZipStore(savepath, mode="r")
         storage.callback(zarr_store.close)
 
-        dataset = xr.open_zarr(zarr_store)
+        dataset = xr.open_zarr(zarr_store, zarr_format=3, consolidated=False)
         if not lazy:
             dataset.load()
-        if normalize_strings:
-            dataset = _normalize_strings(dataset)
         if lazy:
             dataset.set_close(storage.pop_all().close)
 
