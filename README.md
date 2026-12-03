@@ -5,7 +5,7 @@ Create a Python environment with Conda and install xarray-behave with uv.
 ```shell
 conda create -n xb -c conda-forge python=3.14 uv
 conda activate xb
-uv pip install xarray-behave==0.38.0a6
+uv pip install xarray-behave==1.0
 ```
 
 The GUI saves and opens recording archives in zipped Zarr format 3.
