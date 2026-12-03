@@ -27,8 +27,9 @@ jobs:
     - name: Setup miniconda # https://github.com/marketplace/actions/setup-miniconda
       uses: conda-incubator/setup-miniconda@v3
       with:
-        auto-update-conda: true
-        auto-activate-base: true
+        miniforge-version: latest
+        activate-environment: xb-ci
+        auto-activate-base: false
         channels: conda-forge
         python-version: "3.14"
     - name: Install OpenGL dependencies
