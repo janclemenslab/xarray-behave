@@ -2747,11 +2747,9 @@ class PSV(MainWindow):
 
     @spec_colormap.setter
     def spec_colormap(self, value: str):
-        self._spec_colormap = value
-        try:
-            self.spec_view.set_colormap(value)
-        except AttributeError:
-            pass
+        self._spec_colormap = value if value in utils.SPECTROGRAM_COLORMAPS else "turbo"
+        if getattr(self, "spec_view", None) is not None:
+            self.spec_view.set_colormap(self._spec_colormap)
 
     @property
     def box_size(self):

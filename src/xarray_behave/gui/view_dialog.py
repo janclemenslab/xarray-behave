@@ -1,18 +1,7 @@
 import numpy as np
 from qtpy import QtWidgets, QtCore
 
-SPECTROGRAM_COLORMAPS = (
-    "turbo",
-    "viridis",
-    "magma",
-    "inferno",
-    "plasma",
-    "cividis",
-    "gray",
-    "bone",
-    "hot",
-    "cool",
-)
+from . import utils
 
 
 def _spectrogram_level_max(model):
@@ -38,11 +27,8 @@ def _make_colormap_row(model):
 
     combo = QtWidgets.QComboBox(row)
     combo.setObjectName("spectrogramColormapCombo")
-    combo.addItems(SPECTROGRAM_COLORMAPS)
-    current_colormap = getattr(model, "spec_colormap", SPECTROGRAM_COLORMAPS[0])
-    if current_colormap not in SPECTROGRAM_COLORMAPS:
-        combo.addItem(current_colormap)
-    combo.setCurrentText(current_colormap)
+    combo.addItems(utils.SPECTROGRAM_COLORMAPS)
+    combo.setCurrentText(model.spec_colormap)
     combo.currentTextChanged.connect(lambda value: setattr(model, "spec_colormap", value))
 
     hbox = QtWidgets.QHBoxLayout(row)

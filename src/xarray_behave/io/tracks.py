@@ -8,7 +8,6 @@ should return:
 """
 
 import h5py
-import flammkuchen
 import numpy as np
 import pandas as pd
 from typing import Optional
@@ -63,44 +62,22 @@ class Ethotracker(Tracks, io.BaseProvider):
             filename = self.path
 
         with h5py.File(filename, "r") as f:
-            if "data" in f.keys():  # in old-style or unfixed tracks, everything is in the 'data' group
-                data = flammkuchen.load(filename)
-                chbb = data["chambers_bounding_box"][:]
-                heads = data["lines"][:, :, :, 0, :]  # nframe, nb_chamber, fly id, coordinates
-                tails = data["lines"][:, :, :, 1, :]  # nframe, nb_chamber, fly id, coordinates
-                centers = data["centers"][:, :, :, :]  # nframe, nb_chamber, fly id, coordinates
-                background = data["background"][:]
-                first_tracked_frame = data["start_frame"]
-                last_tracked_frame = data["frame_count"]
-            else:
-                chbb = f["chambers_bounding_box"][:]
-                heads = f["lines"][:, :, :, 0, :]  # nframe, nb_chamber, fly id, coordinates
-                tails = f["lines"][:, :, :, 1, :]  # nframe, nb_chamber, fly id, coordinates
-                centers = f["centers"][:, :, :, :]  # nframe, nb_chamber, fly id, coordinates
-                background = f["background"][:]
-                first_tracked_frame = f.attrs["start_frame"]
-                last_tracked_frame = f.attrs["frame_count"]
-        # swap x/y
-        heads = heads[..., ::-1]
-        tails = tails[..., ::-1]
+            data = f.get("data", f)
+            first_tracked_frame = data.attrs["start_frame"]
+            last_tracked_frame = data.attrs["frame_count"]
+            frames = slice(first_tracked_frame, last_tracked_frame)
+            lines = data["lines"][frames]
+            centers = data["centers"][frames]
+            origins = data["chambers_bounding_box"][1:, 0, :][:, np.newaxis, :]
+            background = data["background"][:]
 
-        # convert from bounding box to frame coords
-        heads = heads + chbb[1:, 0, np.newaxis, ...]
-        tails = tails + chbb[1:, 0, np.newaxis, ...]
-        centers = centers + chbb[1:, 0, np.newaxis, ...]
-
+        # Line endpoints are stored in x/y, centers and chamber origins in y/x.
+        heads = lines[..., 0, ::-1] + origins
+        tails = lines[..., 1, ::-1] + origins
         body_parts = ["head", "center", "tail"]
-
-        nb_chambers = heads.shape[1]
-        nb_flies = heads.shape[2]
-
-        # flatten [nbframes, nbchambers, nbflies, ...] to [nbframes, nbchambers x nbflies, ...] to
-        heads = heads.reshape((heads.shape[0], -1, heads.shape[-1]))
-        tails = tails.reshape((tails.shape[0], -1, tails.shape[-1]))
-        centers = centers.reshape((centers.shape[0], -1, centers.shape[-1]))
-
-        x = np.stack((heads, centers, tails), axis=2)
-        x = x[first_tracked_frame:last_tracked_frame, ...]
+        nframes, nb_chambers, nb_flies, ncoords = centers.shape
+        positions = np.stack((heads, centers + origins, tails), axis=3)
+        x = positions.reshape(nframes, nb_chambers * nb_flies, len(body_parts), ncoords)
         frame_numbers = np.arange(first_tracked_frame, last_tracked_frame, dtype=np.intp)
         track_names = np.arange(x.shape[1])
         chamber_names = np.repeat(np.arange(nb_chambers), nb_flies)

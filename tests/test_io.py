@@ -1,7 +1,29 @@
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
 from xarray_behave import io, loaders
+
+
+@pytest.mark.parametrize("group_name", ["/", "/data"])
+def test_ethotracker_reads_gzip_tracks_in_frame_coordinates(tmp_path, group_name):
+    filename = tmp_path / "session_tracks.h5"
+    with h5py.File(filename, "w") as file:
+        group = file.require_group(group_name)
+        group.attrs.update(start_frame=1, frame_count=3)
+        boxes = np.zeros((3, 2, 2), dtype=int)
+        boxes[1:, 0] = [(10, 20), (30, 40)]
+        group["chambers_bounding_box"] = boxes
+        lines = np.arange(4 * 2 * 4).reshape(4, 2, 1, 2, 2)
+        group.create_dataset("lines", data=lines, compression="gzip")
+        group["centers"] = np.zeros((4, 2, 1, 2))
+        group["background"] = [[1]]
+
+    positions = io.tracks.Ethotracker(str(filename)).make()
+    np.testing.assert_array_equal(positions.frame_number, [1, 2])
+    np.testing.assert_array_equal(positions.chambers, [0, 1])
+    np.testing.assert_array_equal(positions.sel(frame_number=1, flies=1), [[43, 52], [30, 40], [45, 54]])
+    np.testing.assert_array_equal(positions.attrs["background"], [[1]])
 
 
 def test_fix_keys_renames_legacy_keys_without_mutating_iteration():

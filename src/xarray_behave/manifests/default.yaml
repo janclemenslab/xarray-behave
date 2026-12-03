@@ -54,12 +54,6 @@ annotations:
   auto:
     mode: all
     path:
-      - "{root}/{res_path}/{datename}/{recording_prefix}_song.h5"
-      - "{root}/{res_path}/{datename}/{recording_prefix}_vibration.h5"
-      - "{root}/{res_path}/{datename}/{recording_prefix}_pulse.h5"
-      - "{root}/{res_path}/{datename}/{recording_prefix}_sine.h5"
-      - "{root}/{res_path}/{datename}/{recording_prefix}_dss.h5"
-      - "{root}/{res_path}/{datename}/{recording_prefix}_das.h5"
       - "{root}/{res_path}/{datename}/{recording_prefix}_song.mat"
   manual:
     mode: all

@@ -2,7 +2,6 @@ import numpy as np
 import pytest
 
 from xarray_behave.gui import utils
-from xarray_behave.gui import views
 
 
 def test_make_colors_returns_rgb_uint8_rows():
@@ -12,10 +11,13 @@ def test_make_colors_returns_rgb_uint8_rows():
     assert colors.dtype == np.uint8
 
 
-def test_lookup_colormap_lut_falls_back_when_matplotlib_map_is_missing():
-    lut = views._lookup_colormap_lut("turbo")
+def test_old_colormap_setting_uses_bundled_default():
+    from types import SimpleNamespace
+    from xarray_behave.gui.app import PSV
 
-    assert lut.shape[1] in (3, 4)
+    window = SimpleNamespace()
+    PSV.spec_colormap.fset(window, "bone")
+    assert PSV.spec_colormap.fget(window) == "turbo"
 
 
 @pytest.mark.parametrize("sample_index, expected", [(0, 0), (1, 0), (2, 1), (3, 2)])

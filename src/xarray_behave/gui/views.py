@@ -337,22 +337,6 @@ class TrackView(TraceView):
         self.addItem(pos_line)
 
 
-def _lookup_colormap_lut(colormap: str):
-    cmap = None
-    try:
-        cmap = pg.colormap.getFromMatplotlib(colormap)
-    except Exception:
-        pass
-    if cmap is None:
-        try:
-            cmap = pg.colormap.get(colormap)
-        except Exception:
-            cmap = None
-    if cmap is None:
-        cmap = pg.colormap.get("viridis")
-    return cmap.getLookupTable()
-
-
 class SpecView(pg.ImageView):
     def __init__(self, model, callback, colormap="turbo"):
         super().__init__(view=pg.PlotItem(axisItems={"left": InsideYTickAxis()}))
@@ -456,7 +440,7 @@ class SpecView(pg.ImageView):
         _delete_dialog_later(dialog)
 
     def set_colormap(self, colormap: str):
-        self.imageItem.setLookupTable(_lookup_colormap_lut(colormap))
+        self.imageItem.setLookupTable(pg.colormap.get(colormap).getLookupTable())
         self.imageItem.update()
 
     def update_spec(self, x, y):

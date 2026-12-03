@@ -18,7 +18,6 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       PYTEST_QT_API: pyside6
-      MPLBACKEND: Agg
     defaults:  # https://github.com/marketplace/actions/setup-miniconda#use-a-default-shell
       run:
         shell: bash -l {0}

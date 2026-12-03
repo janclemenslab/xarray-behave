@@ -163,8 +163,6 @@ Registered provider families:
   - `DeepPoseKit`: `_poses_dpk.zarr`
   - `Sleap`: `_poses_sleap.h5`, `_sleap.h5`, `_sleap.h5.slp`
 - Annotations:
-  - `DAS`: `_song.h5`, `_vibration.h5`, `_pulse.h5`, `_sine.h5`,
-    `_dss.h5`, `_das.h5`
   - `FlySongSegmenter`: `_song.mat`
   - manual CSV/zarr/mat loaders in `annotations_manual.py`
   - definitions loader: `_definitions.csv`

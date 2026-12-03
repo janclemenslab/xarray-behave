@@ -5,6 +5,9 @@ import pyqtgraph as pg
 from qtpy import QtGui, QtWidgets, QtCore
 
 
+SPECTROGRAM_COLORMAPS = tuple(sorted(pg.colormap.listMaps(), key=str.casefold))
+
+
 def make_colors(nb_colors: int) -> Iterable:
     if nb_colors <= 0:
         return np.zeros((0, 3), dtype=np.uint8)

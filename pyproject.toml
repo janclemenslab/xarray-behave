@@ -10,7 +10,6 @@ dynamic = ["version", "description"]
 requires-python = ">=3.12"
 dependencies = [
        'defopt==6.3',
-       'flammkuchen',
        'h5py',
        'pyyaml',
        'zarr>=3.1,<4',
@@ -24,8 +23,7 @@ dependencies = [
        'librosa>0.8',
        'av>=12',
        'PySide6>=6.10',
-       'pyqtgraph>0.12.2',
-       'matplotlib',
+       'pyqtgraph>=0.13.4',
        'qtpy',
 ]
 readme = "README.md"

@@ -2599,6 +2599,8 @@ def test_spectrogram_invalid_frequency_bounds_keep_nonempty_display():
 
 
 def test_spectrogram_settings_dialog_updates_model_live():
+    from pyqtgraph import colormap
+
     _app()
 
     class SpecView:
@@ -2624,6 +2626,8 @@ def test_spectrogram_settings_dialog_updates_model_live():
     model = Model()
     dialog = view_dialog.SpectrogramSettingsDialog(model=model)
 
+    combo = dialog.colormap_combo
+    assert {combo.itemText(i) for i in range(combo.count())} == set(colormap.listMaps())
     assert dialog.type_combo.currentText() == "Mel"
     dialog.type_combo.setCurrentText("Linear")
     assert model.spec_mel is False
