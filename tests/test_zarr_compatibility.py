@@ -30,7 +30,8 @@ def test_gui_can_read_and_overwrite_an_open_zarr2_archive(tmp_path):
 
     with _dataset_service.load_from_zarr(str(recording), {"lazy": True}) as opened:
         assert opened.song_raw.chunks is not None
-        updated = opened.assign(song_raw=opened.song_raw + 100)
+        updated = opened.isel(channels=[0])
+        updated = updated.assign(song_raw=updated.song_raw + 100)
         xb.save(recording, updated)
         with xb.load(recording) as saved:
             xr.testing.assert_equal(saved.song_raw, updated.song_raw)
@@ -39,6 +40,7 @@ def test_gui_can_read_and_overwrite_an_open_zarr2_archive(tmp_path):
     with ZipFile(recording) as archive:
         names = archive.namelist()
         assert ".zgroup" in names
+        assert "channels/0" in names
         assert len(names) == len(set(names))
 
 

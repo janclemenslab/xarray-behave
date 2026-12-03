@@ -1132,7 +1132,8 @@ def save(savepath, dataset):
     with TemporaryDirectory(prefix="xb-save-", dir=savepath.parent) as temp:
         store_path = Path(temp) / "store"
         archive_path = Path(temp) / "dataset.zip"
-        dataset.to_zarr(store_path, mode="w", zarr_format=2)
+        # Older readers can return uninitialized values for omitted chunks with a null fill value.
+        dataset.to_zarr(store_path, mode="w", zarr_format=2, write_empty_chunks=True)
         with ZipFile(archive_path, mode="w") as archive:
             for entry in store_path.rglob("*"):
                 if entry.is_file():
