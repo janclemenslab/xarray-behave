@@ -62,7 +62,7 @@ def test_tab_delimited_raven_columns_are_preselected(qtbot, tmp_path):
 
 def test_utf8_bom_in_first_column_does_not_break_mapping(qtbot, tmp_path):
     filename = tmp_path / "frog.selections.csv"
-    filename.write_text("\ufeffSelection,Begin Time (s),End Time (s)\n1,0.541088,0.557072\n")
+    filename.write_text("Selection,Begin Time (s),End Time (s)\n1,0.541088,0.557072\n", encoding="utf-8-sig")
     dialog = AnnotationImportDialog(filename, 44100)
     qtbot.addWidget(dialog)
     assert dialog.frame.columns[0] == "Selection"
@@ -159,9 +159,10 @@ def test_import_infers_duration_presets_and_preserves_existing_settings(qtbot, t
     existing_preset = window.event_presets["existing"]
     filename = tmp_path / "frog.selections.csv"
     filename.write_text(
-        "\ufeffSelection,View,Channel,Begin Time (s),End Time (s),Delta Time (s),Notes\n"
+        "Selection,View,Channel,Begin Time (s),End Time (s),Delta Time (s),Notes\n"
         "1,Waveform 1,1,0.541088,0.557072,0.0160,\n"
-        "2,Waveform 1,1,0.598617,0.626943,0.0283,\n"
+        "2,Waveform 1,1,0.598617,0.626943,0.0283,\n",
+        encoding="utf-8-sig",
     )
 
     def run_wizard(dialog):

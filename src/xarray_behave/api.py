@@ -191,7 +191,7 @@ def _matches(spec, context):
     patterns = spec.get("path", spec.get("paths", spec.get("patterns", [])))
     matches = []
     for pattern in patterns:
-        paths = sorted(glob(pattern.format(**context)))
+        paths = sorted(str(Path(path)) for path in glob(pattern.format(**context)))
         if Path(pattern).name.startswith("{recording_prefix}*") and context["recording_prefix"]:
             paths = [path for path in paths if io.is_recording_sidecar(path, context["recording_prefix"])]
         matches.extend(paths)
