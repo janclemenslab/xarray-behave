@@ -982,7 +982,7 @@ class MainWindow(QtWidgets.QMainWindow):
             from das.gui_app import DASConformerWindow
         except ImportError as e:
             logger.exception(e)
-            QtWidgets.QMessageBox.warning(self, "DAS unavailable", f"Install das[gui] to train or predict.\n{e}")
+            QtWidgets.QMessageBox.warning(self, "DAS unavailable", f"Install das to train or predict.\n{e}")
             return None
 
         current_audio_provider = self._das_current_audio if use_current_audio and self._has_current_das_audio() else None
