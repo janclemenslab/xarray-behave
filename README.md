@@ -1,10 +1,14 @@
 # xarray-behave
 
-Install a working conda installation (see [here](https://docs.conda.io/en/latest/miniconda.html)).
+Create a Python environment with Conda and install xarray-behave with uv.
 
 ```shell
-conda env create -n xb -y -f https://raw.githubusercontent.com/janclemenslab/xarray-behave/refs/heads/master/env/xb.yml
+conda create -n xb -c conda-forge python=3.14 uv
+conda activate xb
+uv pip install xarray-behave==0.38.0a6
 ```
+
+Existing zipped Zarr datasets still open. Dataset exports use Zarr format 2 for compatibility with older readers.
 
 See `demo.ipynb` for usage examples.
 

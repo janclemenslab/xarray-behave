@@ -5,12 +5,15 @@ from .io.samplestamps import SampStamp, SimpleStamp
 import scipy.interpolate
 import scipy.stats
 import xarray as xr
-import zarr
+from zarr.storage import LocalStore, ZipStore
+from contextlib import ExitStack
 import logging
 import os.path
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import List, Optional, Union, Dict, Any
+from zipfile import ZipFile
 from . import loaders as ld, metrics as mt, event_utils, annot, io
 
 logger = logging.getLogger(__name__)
@@ -1110,12 +1113,7 @@ def interp_duplicates(y: np.array) -> np.array:
 
 
 def save(savepath, dataset):
-    """[summary]
-
-    Args:
-        savepath ([type]): [description]
-        dataset ([type]): [description]
-    """
+    """Write a ZIP archive in Zarr format 2 for compatibility with existing readers."""
     # xarray can't save attrs with dict values.
     # Delete event_times prior to saving.
     # Should make event_times a sparse xr.DataArray in the future.
@@ -1123,14 +1121,23 @@ def save(savepath, dataset):
         if "event_times" in dataset.song_events.attrs:
             del dataset.song_events.attrs["event_times"]
 
-    with zarr.ZipStore(savepath, mode="w") as zarr_store:
-        # re-chunking does not seem to help with IO speed upon lazy loading
-        chunks = dict(dataset.sizes)
-        for dim in chunks:
-            if dim in ("time", "sampletime") or dim.endswith("_time"):
-                chunks[dim] = 100_000
-        dataset = dataset.chunk(chunks)
-        dataset.to_zarr(store=zarr_store, compute=True)
+    chunks = dict(dataset.sizes)
+    for dim in chunks:
+        if dim in ("time", "sampletime") or dim.endswith("_time"):
+            chunks[dim] = 100_000
+    dataset = dataset.chunk(chunks)
+
+    savepath = Path(savepath)
+    # A directory store permits metadata updates without duplicate ZIP members.
+    with TemporaryDirectory(prefix="xb-save-", dir=savepath.parent) as temp:
+        store_path = Path(temp) / "store"
+        archive_path = Path(temp) / "dataset.zip"
+        dataset.to_zarr(store_path, mode="w", zarr_format=2)
+        with ZipFile(archive_path, mode="w") as archive:
+            for entry in store_path.rglob("*"):
+                if entry.is_file():
+                    archive.write(entry, entry.relative_to(store_path).as_posix())
+        archive_path.replace(savepath)
 
 
 def _normalize_strings(dataset):
@@ -1142,29 +1149,24 @@ def _normalize_strings(dataset):
 
 
 def load(savepath, lazy: bool = False, normalize_strings: bool = True, use_temp: bool = False):
-    """[summary]
+    """Open a zipped dataset, optionally unpacking it for lazy access while editing."""
+    with ExitStack() as storage:
+        if use_temp:
+            temp = storage.enter_context(TemporaryDirectory(prefix="xb-load-"))
+            with ZipFile(savepath) as archive:
+                archive.extractall(temp)
+            zarr_store = LocalStore(temp, read_only=True)
+        else:
+            zarr_store = ZipStore(savepath, mode="r")
+        storage.callback(zarr_store.close)
 
-    Args:
-        savepath ([type]): [description]
-        lazy (bool, optional): [description]. Defaults to True.
-        normalize_strings (bool, optional): [description]. Defaults to True.
-        use_temp (bool, optional): Unpack zip to temp file - potentially speeds up loading and allows overwriting existing zarr file.
-                                   Defaults to True.
-    Returns:
-        [type]: [description]
-    """
-    zarr_store = zarr.ZipStore(savepath, mode="r")
-    if use_temp:
-        dest = zarr.TempStore()
-        zarr.copy_store(zarr_store, dest)
-        zarr_store.close()
-        zarr_store = dest
-    dataset = xr.open_zarr(zarr_store)
-    if not lazy:
-        dataset.load()
-        zarr_store.close()
+        dataset = xr.open_zarr(zarr_store)
+        if not lazy:
+            dataset.load()
+        if normalize_strings:
+            dataset = _normalize_strings(dataset)
+        if lazy:
+            dataset.set_close(storage.pop_all().close)
 
-    if normalize_strings:
-        dataset = _normalize_strings(dataset)
     logger.info(dataset)
     return dataset

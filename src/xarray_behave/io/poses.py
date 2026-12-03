@@ -12,7 +12,7 @@ import h5py
 import numpy as np
 import xarray as xr
 import pandas as pd
-import zarr
+from zarr.storage import ZipStore
 import os
 from .. import io
 import math
@@ -240,7 +240,7 @@ class DeepPoseKit(Poses, io.BaseProvider):
         if filename is None:
             filename = self.path
 
-        with zarr.ZipStore(filename, mode="r") as zarr_store:
+        with ZipStore(filename, mode="r") as zarr_store:
             ds = xr.open_zarr(zarr_store).load()  # the final `load()` prevents
         nb_flies = len(ds.flies)
         box_size = np.array(ds.attrs["box_size"])
