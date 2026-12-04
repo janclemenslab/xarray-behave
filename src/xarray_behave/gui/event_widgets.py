@@ -9,7 +9,14 @@ import pyqtgraph as pg
 
 from ..annot import Events
 from .style_profile import (
-    InsideYTickAxis, TIMELINE_BACKGROUND, TIMELINE_GRID, TIMELINE_PLAYHEAD, TEXT_PRIMARY, TEXT_MUTED, configure_y_axis,
+    BORDER_SUBTLE,
+    InsideYTickAxis,
+    TIMELINE_BACKGROUND,
+    TIMELINE_GRID,
+    TIMELINE_PLAYHEAD,
+    TEXT_PRIMARY,
+    TEXT_MUTED,
+    configure_y_axis,
 )
 from .view_dialog import DoubleRangeSliderControl
 
@@ -214,7 +221,8 @@ class _EventsTableModel(QtCore.QAbstractTableModel):
             return None
         column = index.column()
         if role in (QtCore.Qt.DisplayRole, QtCore.Qt.EditRole):
-            return self._display_value(record, column)
+            time_precision = 3 if role == QtCore.Qt.DisplayRole else 6
+            return self._format_value(record, column, time_precision)
         if role == QtCore.Qt.UserRole:
             return record.id
         if role == QtCore.Qt.TextAlignmentRole and column in (
@@ -286,15 +294,15 @@ class _EventsTableModel(QtCore.QAbstractTableModel):
     def _rebuild_row_index(self) -> None:
         self._row_by_record_id = {record.id: row for row, record in enumerate(self._records)}
 
-    def _display_value(self, record: EventRecord, column: int) -> str:
+    def _format_value(self, record: EventRecord, column: int, time_precision: int) -> str:
         if column == EventsTableWidget._COL_TYPE:
             return record.name
         if column == EventsTableWidget._COL_START:
-            return f"{record.start_seconds:.6f}"
+            return f"{record.start_seconds:.{time_precision}f}"
         if column == EventsTableWidget._COL_STOP:
-            return f"{record.stop_seconds:.6f}"
+            return f"{record.stop_seconds:.{time_precision}f}"
         if column == EventsTableWidget._COL_DURATION:
-            return f"{record.duration_seconds:.6f}"
+            return f"{record.duration_seconds:.{time_precision}f}"
         if column == EventsTableWidget._COL_CHANNEL:
             return str(record.channel)
         return ""
@@ -587,7 +595,7 @@ def _color_swatch_icon(color_hex: str) -> QtGui.QIcon:
     pixmap.fill(QtCore.Qt.transparent)
     painter = QtGui.QPainter(pixmap)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
-    painter.setPen(QtGui.QPen(QtGui.QColor("#2c3748")))
+    painter.setPen(QtGui.QPen(QtGui.QColor(BORDER_SUBTLE)))
     painter.setBrush(QtGui.QBrush(color))
     painter.drawRoundedRect(1, 1, 12, 12, 3, 3)
     painter.end()
@@ -1553,7 +1561,7 @@ class WaveformPane(pg.PlotWidget):
                 y_other = y_other[:, None]
                 self._last_waveform_y_other = y_other
             for channel in range(y_other.shape[1]):
-                curve = pg.PlotCurveItem(pen=pg.mkPen("#4d5968", width=0.9))
+                curve = pg.PlotCurveItem(pen=pg.mkPen("#73829c", width=0.9))
                 curve.setZValue(-5)
                 self.addItem(curve)
                 self._set_curve_data(curve, x[::background_step], y_other[::background_step, channel], max_points=max_points)

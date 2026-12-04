@@ -890,7 +890,20 @@ def test_events_table_defaults_to_start_time_sort():
     widget = EventsTableWidget()
     widget.set_events(events)
 
-    assert _table_text(widget, 0, widget._COL_START) == "0.100000"
+    assert _table_text(widget, 0, widget._COL_START) == "0.100"
+
+
+def test_events_table_displays_time_to_millisecond_precision():
+    _app()
+    widget = EventsTableWidget()
+    widget.set_events(Events({"pulse": np.array([[0.10049, 0.20051, -1]])}))
+    model = widget.table.model()
+
+    assert _table_text(widget, 0, widget._COL_START) == "0.100"
+    assert _table_text(widget, 0, widget._COL_STOP) == "0.201"
+    assert _table_text(widget, 0, widget._COL_DURATION) == "0.100"
+    assert model.index(0, widget._COL_START).data(QtCore.Qt.EditRole) == "0.100490"
+    assert model.index(0, widget._COL_STOP).data(QtCore.Qt.EditRole) == "0.200510"
 
 
 def test_events_table_channel_filter_uses_exact_channel():

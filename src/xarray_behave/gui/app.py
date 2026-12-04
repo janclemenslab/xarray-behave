@@ -353,8 +353,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_das_menu(self):
         self.das_menu = self.bar.addMenu("DAS")
         self._add_keyed_menuitem(self.das_menu, "Export training package...", self.export_training_package, None)
-        self._add_keyed_menuitem(self.das_menu, "Train", self.das_train, None)
-        self._add_keyed_menuitem(self.das_menu, "Predict", self.das_predict, None)
+        self._das_actions = {
+            "das_train": self._add_keyed_menuitem(self.das_menu, "Train", self.das_train, None),
+            "das_predict": self._add_keyed_menuitem(self.das_menu, "Predict", self.das_predict, None),
+        }
 
     def _reset_menu(self, title):
         # Keep native macOS menus alive, including the one running the load action.
@@ -977,7 +979,7 @@ class MainWindow(QtWidgets.QMainWindow):
         logger.info(f"   Added {added} predicted annotations.")
         self._refresh_annotations_after_das()
 
-    def _open_das_window(self, initial_tab: str, *, use_current_audio: bool = False, startup_config=None):
+    def _open_das_window(self, command: str, *, use_current_audio: bool = False, startup_config=None):
         try:
             from das.gui_app import DASConformerWindow
         except ImportError as e:
@@ -988,7 +990,7 @@ class MainWindow(QtWidgets.QMainWindow):
         current_audio_provider = self._das_current_audio if use_current_audio and self._has_current_das_audio() else None
         on_predictions = self._handle_das_predictions if current_audio_provider is not None else None
         window_kwargs = {
-            "initial_tab": initial_tab,
+            "initial_tab": command,
             "current_audio_provider": current_audio_provider,
             "on_predictions": on_predictions,
             "parent": self,
@@ -1682,7 +1684,7 @@ class PSV(MainWindow):
         # build UI/controller
         # MENU
         self.file_menu = self._reset_menu("File")
-        self._viewer_actions = {}
+        self._viewer_actions = self._das_actions.copy() if self.is_das else {}
         if self.project is not None:
             self._add_keyed_menuitem(self.file_menu, "Open audio file", self.new_project_from_file)
             self._add_keyed_menuitem(self.file_menu, "Import folder as project", self.new_project_from_folder)
@@ -2484,6 +2486,8 @@ class PSV(MainWindow):
             ("open_audio_annotations", "Open", "Open audio/annotations"),
             ("import_annotations", "Import", "Import annotations"),
             ("save_annotations", "Save", "Save project" if self.project is not None and self.project.is_saved else "Save annotations"),
+            ("das_train", "Train", "Train a DAS model"),
+            ("das_predict", "Predict", "Predict annotations with DAS"),
             ("show_trace", "Waveform", "Show waveform"),
             ("show_spec", "Spectrogram", "Show spectrogram"),
             ("show_timeline", "Events", "Show event timeline"),
@@ -2504,7 +2508,7 @@ class PSV(MainWindow):
                 action.setIconText(label)
             action.setIcon(icon)
             toolbar.addAction(action)
-            if key in {"save_annotations", "show_sidebar"}:
+            if key in {"save_annotations", "das_predict", "show_sidebar"}:
                 toolbar.addSeparator()
 
         self.annotation_toolbar = toolbar

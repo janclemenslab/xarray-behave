@@ -53,6 +53,32 @@ def test_das_gui_starts_with_single_file_actions(qtbot):
     assert "Export training package..." in [action.text() for action in window.das_menu.actions()]
 
 
+def test_das_toolbar_opens_train_and_predict_windows(qtbot, monkeypatch, tmp_path):
+    from xarray_behave.gui import app as gui_app, gui_config
+
+    window = gui_app.PSV(xr.Dataset(), is_das=True, config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    window.resize(1100, 750)
+    window.show()
+    opened = []
+    monkeypatch.setattr(gui_app.MainWindow, "_open_das_window", lambda self, command, *, use_current_audio: opened.append((command, use_current_audio)))
+
+    toolbar = window.annotation_toolbar
+    actions = {action.text(): action for action in window.das_menu.actions()}
+    train, predict = actions["Train"], actions["Predict"]
+    start = toolbar.actions().index(window._viewer_actions["save_annotations"])
+    save_separator, train_action, predict_action, view_separator = toolbar.actions()[start + 1 : start + 5]
+    assert save_separator.isSeparator() and view_separator.isSeparator()
+    assert [train_action, predict_action] == [train, predict]
+    assert actions["Export training package..."] not in toolbar.actions()
+    for action in (train, predict):
+        assert not action.icon().isNull()
+        button = toolbar.widgetForAction(action)
+        assert button.isVisible() and button.isEnabled()
+        button.click()
+    assert opened == [("train", True), ("predict", True)]
+
+
 def test_das_empty_startup_opens_annotation_workspace(qtbot, monkeypatch, tmp_path):
     from xarray_behave.gui import app as gui_app, gui_config
 
@@ -144,6 +170,8 @@ def test_empty_workspace_loads_into_same_window(qtbot, monkeypatch, tmp_path, so
     assert [action.text() for action in window.bar.actions()] == menu_labels
     toolbars = window.findChildren(gui_app.QtWidgets.QToolBar)
     assert [toolbar for toolbar in toolbars if toolbar.isVisible()] == [window.annotation_toolbar]
+    das_actions = {action.text(): action for action in window.das_menu.actions()}
+    assert all(das_actions[label] in window.annotation_toolbar.actions() for label in ("Train", "Predict"))
     if source_kind == "folder":
         assert window.movie_view is not None and window.movie_panel.isVisible()
 

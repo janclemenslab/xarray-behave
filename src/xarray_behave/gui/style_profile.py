@@ -3,19 +3,19 @@ from pathlib import Path
 import pyqtgraph as pg
 from qtpy import QtCore
 
-SURFACE_BASE = "#0f131a"
-SURFACE_ELEVATED = "#171d27"
-SURFACE_ALT = "#111722"
-SURFACE_INTERACTIVE = "#1f2734"
-SURFACE_INTERACTIVE_HOVER = "#273243"
-BORDER_SUBTLE = "#2c3748"
-TEXT_PRIMARY = "#e6edf7"
-TEXT_MUTED = "#a9b7cb"
-ACCENT = "#59b6ff"
-ACCENT_SOFT = "#2f6b98"
-TIMELINE_BACKGROUND = "#0c1118"
-TIMELINE_GRID = "#2a3444"
-TIMELINE_PLAYHEAD = "#ffb454"
+SURFACE_BASE = "#2e3440"
+SURFACE_ELEVATED = "#353c4a"
+SURFACE_ALT = "#303744"
+SURFACE_INTERACTIVE = "#3b4252"
+SURFACE_INTERACTIVE_HOVER = "#434c5e"
+BORDER_SUBTLE = "#4c566a"
+TEXT_PRIMARY = "#eceff4"
+TEXT_MUTED = "#c1ccdf"
+ACCENT = "#88c0d0"
+ACCENT_SOFT = "#425c70"
+TIMELINE_BACKGROUND = "#292e39"
+TIMELINE_GRID = BORDER_SUBTLE
+TIMELINE_PLAYHEAD = "#ebcb8b"
 
 CHECKBOX_CHECK_ICON = Path(__file__).with_name("checkbox_check.svg").as_posix()
 
@@ -128,8 +128,8 @@ QToolBar#annotationToolbar QToolButton:checked {{
     border-color: {ACCENT};
 }}
 QToolButton[role="transport"] {{
-    background-color: #2f3a4d;
-    color: #ffffff;
+    background-color: {SURFACE_INTERACTIVE};
+    color: {TEXT_PRIMARY};
     border: 1px solid #7f91ad;
     border-radius: 4px;
     min-width: 18px;
@@ -141,11 +141,11 @@ QToolButton[role="transport"] {{
     font-weight: 700;
 }}
 QToolButton[role="transport"]:hover {{
-    background-color: #3d4b62;
-    border-color: #b5c7e2;
+    background-color: {SURFACE_INTERACTIVE_HOVER};
+    border-color: {TEXT_MUTED};
 }}
 QToolButton[role="transport"]:pressed {{
-    background-color: #52627c;
+    background-color: {ACCENT_SOFT};
 }}
 QToolButton[role="presetIcon"], QToolButton[role="presetGlobal"] {{
     background-color: transparent;
@@ -323,10 +323,11 @@ def configure_y_axis(axis: pg.AxisItem, label: str, *, ticks_inside: bool = Fals
 
 
 def compact_stylesheet() -> str:
-    ink, muted = TEXT_PRIMARY, "#aaaab4"
-    paper, sidebar, field, alternate = "#19191c", "#222226", "#202126", "#202024"
-    line, hover, selection, accent = "#38383e", "#313138", "#30475e", "#91bdf0"
-    disabled, control_border, scroll_handle, accent_hover, play_ink = "#85858f", "#53545d", "#565660", "#a4caf6", "#17212d"
+    ink, muted = TEXT_PRIMARY, TEXT_MUTED
+    paper, sidebar, field, alternate = SURFACE_BASE, SURFACE_ELEVATED, SURFACE_ALT, SURFACE_INTERACTIVE
+    line, hover, selection, accent = BORDER_SUBTLE, SURFACE_INTERACTIVE_HOVER, ACCENT_SOFT, ACCENT
+    disabled, control_border, scroll_handle = "#8793a7", "#66738b", "#73829c"
+    accent_hover, play_ink = "#a3d4df", SURFACE_BASE
 
     return f"""
 QWidget {{
@@ -335,6 +336,31 @@ QWidget {{
 }}
 QMainWindow, QDialog, QWidget#compactWorkspace, QWidget#annotationInspector {{
     background-color: {paper};
+}}
+QScrollArea, QScrollArea > QWidget#qt_scrollarea_viewport,
+QScrollArea > QWidget#qt_scrollarea_viewport > QWidget, QTabWidget::pane {{
+    background-color: {paper};
+    border: 0;
+}}
+QTabBar::tab {{
+    background-color: {sidebar};
+    border: 1px solid {line};
+    padding: 4px 12px;
+}}
+QTabBar::tab:selected {{
+    background-color: {selection};
+}}
+QMainWindow#dasCommandWindow QGroupBox {{
+    background-color: {sidebar};
+    border: 1px solid {line};
+    border-radius: 5px;
+    margin-top: 9px;
+    padding-top: 3px;
+}}
+QMainWindow#dasCommandWindow QGroupBox::title {{
+    subcontrol-origin: margin;
+    left: 8px;
+    padding: 0 4px;
 }}
 QWidget#leftSidebar, QWidget#presetPanel, QWidget#thresholdPanel, QGroupBox#projectPanel {{
     background-color: {sidebar};
@@ -380,7 +406,7 @@ QListWidget#presetList::item:selected, QGroupBox#projectPanel QListWidget::item:
     background-color: {selection};
     color: {ink};
 }}
-QPushButton, QComboBox, QLineEdit, QDoubleSpinBox {{
+QPushButton, QComboBox, QLineEdit, QAbstractSpinBox, QPlainTextEdit {{
     background-color: {field};
     border: 1px solid {line};
     border-radius: 5px;
@@ -401,7 +427,7 @@ QComboBox QAbstractItemView {{
 QPushButton:hover, QToolButton:hover {{
     background-color: {hover};
 }}
-QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus, QDoubleSpinBox:focus {{
+QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus, QAbstractSpinBox:focus, QPlainTextEdit:focus {{
     border-color: {accent};
 }}
 QPushButton:disabled, QToolButton:disabled, QComboBox:disabled, QLineEdit:disabled {{
@@ -518,43 +544,43 @@ QHeaderView::section {{
     padding: 4px 5px;
     font-weight: 600;
 }}
-QAbstractItemView QScrollBar, QScrollBar#eventLaneScrollBar {{
+QAbstractScrollArea QScrollBar, QScrollBar#eventLaneScrollBar {{
     background: {alternate};
     margin: 0;
     border: 0;
 }}
-QAbstractItemView QScrollBar:vertical, QScrollBar#eventLaneScrollBar {{
+QAbstractScrollArea QScrollBar:vertical, QScrollBar#eventLaneScrollBar {{
     width: 12px;
 }}
-QAbstractItemView QScrollBar:horizontal {{
+QAbstractScrollArea QScrollBar:horizontal {{
     height: 12px;
 }}
-QAbstractItemView QScrollBar::handle, QScrollBar#eventLaneScrollBar::handle {{
+QAbstractScrollArea QScrollBar::handle, QScrollBar#eventLaneScrollBar::handle {{
     background: {scroll_handle};
     border: 2px solid {alternate};
     border-radius: 5px;
 }}
-QAbstractItemView QScrollBar::handle:vertical, QScrollBar#eventLaneScrollBar::handle {{
+QAbstractScrollArea QScrollBar::handle:vertical, QScrollBar#eventLaneScrollBar::handle {{
     min-height: 22px;
 }}
-QAbstractItemView QScrollBar::handle:horizontal {{
+QAbstractScrollArea QScrollBar::handle:horizontal {{
     min-width: 22px;
 }}
-QAbstractItemView QScrollBar::handle:hover, QScrollBar#eventLaneScrollBar::handle:hover {{
+QAbstractScrollArea QScrollBar::handle:hover, QScrollBar#eventLaneScrollBar::handle:hover {{
     background: {muted};
 }}
-QAbstractItemView QScrollBar::add-line:vertical, QAbstractItemView QScrollBar::sub-line:vertical,
+QAbstractScrollArea QScrollBar::add-line:vertical, QAbstractScrollArea QScrollBar::sub-line:vertical,
 QScrollBar#eventLaneScrollBar::add-line, QScrollBar#eventLaneScrollBar::sub-line {{
     height: 0;
 }}
-QAbstractItemView QScrollBar::add-line:horizontal, QAbstractItemView QScrollBar::sub-line:horizontal {{
+QAbstractScrollArea QScrollBar::add-line:horizontal, QAbstractScrollArea QScrollBar::sub-line:horizontal {{
     width: 0;
 }}
-QAbstractItemView QScrollBar::add-page, QAbstractItemView QScrollBar::sub-page,
+QAbstractScrollArea QScrollBar::add-page, QAbstractScrollArea QScrollBar::sub-page,
 QScrollBar#eventLaneScrollBar::add-page, QScrollBar#eventLaneScrollBar::sub-page {{
     background: transparent;
 }}
-QAbstractItemView::corner {{
+QAbstractScrollArea::corner {{
     background: {alternate};
 }}
 QSplitter::handle:horizontal {{
