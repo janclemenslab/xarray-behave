@@ -82,6 +82,7 @@ def test_das_toolbar_opens_train_and_predict_windows(qtbot, monkeypatch, tmp_pat
 def test_das_empty_startup_opens_annotation_workspace(qtbot, monkeypatch, tmp_path):
     from xarray_behave.gui import app as gui_app, gui_config
 
+    monkeypatch.setitem(sys.modules, "das", SimpleNamespace(__version__="1.0.1"))
     manager = gui_config.GuiConfigManager(home=tmp_path)
     monkeypatch.setattr(gui_config, "GuiConfigManager", lambda *_: manager)
     monkeypatch.setattr(gui_app.QtWidgets.QApplication, "exec_", lambda self: 0)
@@ -94,6 +95,7 @@ def test_das_empty_startup_opens_annotation_workspace(qtbot, monkeypatch, tmp_pa
     qtbot.addWidget(window)
 
     assert isinstance(window, gui_app.PSV)
+    assert window.windowTitle() == "DAS 1.0.1"
     assert window.isVisible() and not opened
     assert not window.ds.data_vars and window.tmax == 0
     assert window.slice_view.isVisible() and window.spec_view.isVisible()
@@ -113,6 +115,7 @@ def test_das_empty_startup_opens_annotation_workspace(qtbot, monkeypatch, tmp_pa
 def test_empty_workspace_loads_into_same_window(qtbot, monkeypatch, tmp_path, source_kind):
     from xarray_behave.gui import app as gui_app, gui_config
 
+    monkeypatch.setitem(sys.modules, "das", SimpleNamespace(__version__="1.0.1"))
     audio = tmp_path / "clip.wav"
     with wave.open(str(audio), "wb") as stream:
         stream.setparams((1, 2, 8_000, 0, "NONE", "not compressed"))
@@ -156,6 +159,8 @@ def test_empty_workspace_loads_into_same_window(qtbot, monkeypatch, tmp_path, so
     next(action for action in window.file_menu.actions() if action.text() == label).trigger()
 
     assert window.isVisible() and window.tmax == 8_000
+    source_title = tmp_path if source_kind == "folder" else audio
+    assert window.windowTitle() == f"DAS 1.0.1 - {source_title}"
     assert window.geometry() == geometry
     # Adding the OpenGL movie view can recreate Qt's native surface.
     if source_kind != "folder":

@@ -349,7 +349,7 @@ def test_event_timeline_defaults_to_narrow_lanes_on_open_and_enable(tmp_path, qt
     assert lane_height() == pytest.approx(20, abs=1)
 
 
-def test_event_timeline_caps_height_and_scrolls_through_annotation_types(tmp_path, qtbot, monkeypatch):
+def test_event_timeline_resizes_and_scrolls_through_annotation_types(tmp_path, qtbot, monkeypatch):
     monkeypatch.setenv("XB_COMPACT_UI", "1")
     events = Events({f"type {index:02d}": [[0.1, 0.2, 0]] for index in range(20)})
     window = PSV(_audio_dataset(events), config_manager=gui_config.GuiConfigManager(home=tmp_path))
@@ -370,7 +370,12 @@ def test_event_timeline_caps_height_and_scrolls_through_annotation_types(tmp_pat
     splitter.moveSplitter(splitter.handle(index).y() + height - timeline.minimumHeight(), index)
     assert scrollbar.maximum() == 19
     assert view.viewRange()[1] == pytest.approx([-0.6, 0.6])
-    splitter.setSizes([100, 200, 500])
+    splitter.moveSplitter(splitter.handle(index).y() + timeline.height() - height - 80, index)
+    assert timeline.height() > height
+    assert scrollbar.maximum() == 11
+    assert view.viewRange()[1] == pytest.approx([-0.6, 8.6])
+
+    splitter.moveSplitter(splitter.handle(index).y() + timeline.height() - height, index)
     assert timeline.height() == height
     assert scrollbar.maximum() == 15
 
@@ -1060,7 +1065,7 @@ def test_preset_panel_context_menu_targets_clicked_annotation(monkeypatch):
         app.sendEvent(label, event)
 
     assert edits == ["song"]
-    assert deletes == ["song"]
+    assert deletes == [["song"]]
     panel.close()
 
 
@@ -1332,19 +1337,103 @@ def test_preset_panel_emits_row_and_global_layer_toggles():
     assert all_editability_changes == [True]
 
 
-def test_preset_panel_selects_rows_by_name_after_refresh():
-    _app()
+def test_preset_panel_supports_extended_selection_and_delete(qtbot, monkeypatch):
     panel = EventPresetPanel()
-    selected = []
-    panel.selection_changed.connect(selected.append)
-    panel.set_presets([EventTypePreset("pulse"), EventTypePreset("song")], selected_name="song")
-    stale_row = panel.list_widget.itemWidget(panel.list_widget.item(0))
+    qtbot.addWidget(panel)
+    panel.resize(300, 400)
+    panel.show()
+    panel.activateWindow()
+    qtbot.waitUntil(panel.isActiveWindow)
+    panel.selection_changed.connect(panel.set_current_name)
+    deletes = []
+    panel.delete_requested.connect(deletes.append)
+    presets = [EventTypePreset(name) for name in ("pulse", "song", "call", "noise")]
+    panel.set_presets(presets, selected_name="noise")
+    panel.set_presets(presets, selected_name="song")
+    list_widget = panel.list_widget
+    labels = [list_widget.itemWidget(list_widget.item(row)).name_label for row in range(list_widget.count())]
 
-    panel.set_presets([EventTypePreset("pulse", color_hex="#d7263d"), EventTypePreset("song")], selected_name="song")
-    stale_row.selection_requested.emit("pulse")
+    qtbot.mouseClick(labels[0], QtCore.Qt.LeftButton)
+    qtbot.mouseClick(labels[2], QtCore.Qt.LeftButton, QtCore.Qt.ShiftModifier)
+    qtbot.mouseClick(labels[1], QtCore.Qt.LeftButton, QtCore.Qt.ControlModifier)
+    assert panel.current_name() == "song"
 
-    assert panel.current_name() == "pulse"
-    assert selected[-1] == "pulse"
+    monkeypatch.setattr(QtWidgets.QMenu, "exec_", lambda menu, _position: menu.actions()[1].trigger())
+    position = list_widget.visualItemRect(list_widget.item(0)).center()
+    qtbot.mouseClick(labels[0], QtCore.Qt.RightButton)
+    list_widget.customContextMenuRequested.emit(position)
+    assert set(deletes.pop()) == {"pulse", "call"}
+
+    list_widget.setFocus()
+    qtbot.waitUntil(list_widget.hasFocus)
+    qtbot.keyClick(list_widget, QtCore.Qt.Key_A, QtCore.Qt.ControlModifier)
+    assert len(list_widget.selectedItems()) == len(presets)
+    qtbot.keyClick(list_widget, QtCore.Qt.Key_Backspace)
+    assert set(deletes.pop()) == {"pulse", "song", "call", "noise"}
+
+    qtbot.mouseClick(labels[0], QtCore.Qt.LeftButton)
+    qtbot.keyClick(list_widget, QtCore.Qt.Key_Down, QtCore.Qt.ShiftModifier)
+    qtbot.keyClick(list_widget, QtCore.Qt.Key_Delete)
+    assert set(deletes.pop()) == {"pulse", "song"}
+
+    list_widget.clearSelection()
+    assert not panel.delete_button.isEnabled()
+    list_widget.selectAll()
+    panel.set_presets([])
+    qtbot.keyClick(list_widget, QtCore.Qt.Key_Delete)
+    assert not panel.delete_button.isEnabled()
+    assert not deletes
+
+
+@pytest.mark.parametrize("in_project", [False, True])
+def test_psv_deletes_selected_annotation_types_together(tmp_path, qtbot, monkeypatch, in_project):
+    events = Events({"pulse": [[0.1, 0.1, -1]], "song": [[0.2, 0.3, -1]], "call": [[0.4, 0.5, -1]]})
+    window = PSV(_audio_dataset(events), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    if in_project:
+        recordings = [
+            project.Recording(name, {"path": str(tmp_path / f"{name}.wav")}, annotations=Events(events))
+            for name in ("first", "second")
+        ]
+        window.project = project.Project(recordings, {"version": 1})
+        window.current_recording_name = "first"
+        window._switching_project = True
+
+    prompts = []
+    answer = QtWidgets.QMessageBox.No
+
+    def confirm(_parent, _title, message, *_buttons):
+        prompts.append(message)
+        return answer
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", confirm)
+    panel = window.preset_panel
+    for row in range(panel.list_widget.count()):
+        item = panel.list_widget.item(row)
+        item.setSelected(item.data(QtCore.Qt.UserRole) != "call")
+
+    window.update_xy()
+    panel.delete_button.click()
+    assert len(prompts) == 1
+    assert "2 annotation types" in prompts[0]
+    assert ("across all recordings" in prompts[0]) == in_project
+    assert set(window.event_times.names) == {"pulse", "song", "call"}
+
+    answer = QtWidgets.QMessageBox.Yes
+    panel.delete_button.click()
+    assert len(prompts) == 2
+    assert window.event_times.names == ["call"]
+    assert set(window.event_presets) == {"call"}
+    assert window.current_event_name == "call"
+    if in_project:
+        assert all(recording.annotations.names == ["call"] for recording in recordings)
+
+    panel.delete_button.click()
+    assert window.event_times.names == []
+    assert window.current_event_name is None
+    assert not panel.delete_button.isEnabled()
+    if in_project:
+        assert all(recording.annotations.names == [] for recording in recordings)
 
 
 def test_events_table_locks_rows_by_event_name():
@@ -1739,26 +1828,42 @@ def test_playhead_starts_at_boundary_and_scrolls_to_last_sample():
     assert window.time1 == 1_000
 
 
-def test_transport_loop_button_uses_audio_window_shortcut():
-    _app()
+def test_transport_loop_button_uses_audio_window_shortcut(tmp_path, qtbot, monkeypatch):
+    monkeypatch.setenv("XB_COMPACT_UI", "0")
     played = []
-    window = PSV.__new__(PSV)
-    window.tmin = 0
-    window.tmax = 1_000
-    window._t0 = 500
-    window.fs_song = 1_000
-    window.fs_other = 1_000
-    window._span = 200
-    window.vr = None
+    window = PSV(_audio_dataset(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
     window.play_audio = lambda qt_keycode: played.append(qt_keycode)
 
-    panel = window._build_transport()
-
-    loop_button = panel.findChild(QtWidgets.QToolButton, "transportLoopButton")
+    loop_button = window.transport_panel.findChild(QtWidgets.QToolButton, "transportLoopButton")
     assert loop_button is not None
     assert loop_button.text() == "🔁"
     loop_button.click()
     assert played == ["E"]
+
+
+def test_transport_navigation_buttons_match_wasd(tmp_path, qtbot):
+    window = PSV(_audio_dataset(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+    buttons = {button.text(): button for button in window.transport_panel.findChildren(QtWidgets.QToolButton)}
+
+    for label, key, expected in (
+        ("← A", QtCore.Qt.Key_A, (300, 400)),
+        ("→ D", QtCore.Qt.Key_D, (700, 400)),
+        ("+ W", QtCore.Qt.Key_W, (500, 200)),
+        ("− S", QtCore.Qt.Key_S, (500, 800)),
+    ):
+        window.span = 400
+        window.t0 = 500
+        qtbot.mouseClick(buttons[label], QtCore.Qt.LeftButton)
+        assert (window.t0, window.span) == expected
+
+        window.span = 400
+        window.t0 = 500
+        qtbot.keyClick(window, key)
+        assert (window.t0, window.span) == expected
 
 
 def test_play_audio_starts_window_playhead_range():

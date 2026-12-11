@@ -277,10 +277,12 @@ class _DatasetBuildWorker(QtCore.QObject):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    DEFAULT_TITLE = "Deep Audio Segmenter"
+
     def __init__(
         self,
         parent=None,
-        title="Deep Audio Segmenter",
+        title: str | None = None,
         media_manifest: Optional[str] = None,
         is_das: bool = False,
         project_document: project_model.Project | None = None,
@@ -305,7 +307,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._compact_style = os.environ.get("XB_COMPACT_UI", "1") == "1"
         self.setStyleSheet(compact_stylesheet() if self._compact_style else WINDOW_STYLESHEET)
         self.resize(400, 200)
-        self.setWindowTitle(title)
+        self._set_viewer_title(title)
         self.setWindowIcon(QtGui.QIcon(package_dir + "/gui/icon.png"))
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         self.destroyed.connect(self.__dict__.clear)
@@ -433,6 +435,18 @@ class MainWindow(QtWidgets.QMainWindow):
             logger.info("Saved GUI configuration to %s", saved)
         except Exception:
             logger.exception("Could not save GUI configuration to %s", filename)
+
+    def _set_viewer_title(self, title: str | None) -> None:
+        if not self.is_das:
+            self.setWindowTitle(self.DEFAULT_TITLE if title is None else title)
+            return
+        try:
+            from das import __version__
+        except ImportError:
+            self.setWindowTitle(title or "DAS")
+            return
+        das_title = f"DAS {__version__}"
+        self.setWindowTitle(f"{das_title} - {title}" if title else das_title)
 
     def _restore_window_geometry(self):
         geometry = self.config_manager.config.get("window", {}).get("geometry", {})
@@ -690,7 +704,7 @@ class MainWindow(QtWidgets.QMainWindow):
             saved = project_model.write_project(self.project.path, self.project)
             logger.info("Saved project to %s", saved)
             if self.current_recording_name is not None:
-                self.setWindowTitle(f"{_project_title(self.project)} - {self.current_recording_name}")
+                self._set_viewer_title(f"{_project_title(self.project)} - {self.current_recording_name}")
             self._refresh_project_panel()
             return True
         except Exception as exc:
@@ -720,7 +734,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.config_manager.source = str(saved)
             logger.info("Saved project to %s", saved)
             if self.current_recording_name is not None:
-                self.setWindowTitle(f"{_project_title(self.project)} - {self.current_recording_name}")
+                self._set_viewer_title(f"{_project_title(self.project)} - {self.current_recording_name}")
             self._refresh_project_panel()
             return True
         except Exception as exc:
@@ -1455,11 +1469,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 class PSV(MainWindow):
+    DEFAULT_TITLE = "xb.ui"
     MAX_AUDIO_AMP = 3.0
 
     def __init__(self, ds, vr=None, **kwargs):
         super().__init__(
-            title=kwargs.get("title", "xb.ui"),
+            title=kwargs.get("title"),
             is_das=kwargs.get("is_das", False) or kwargs.get("project_document") is not None,
             project_document=kwargs.get("project_document"),
         )
@@ -1469,7 +1484,7 @@ class PSV(MainWindow):
         self,
         ds,
         vr=None,
-        title="xb.ui",
+        title: str | None = None,
         cmap_name: Optional[str] = None,
         box_size: Optional[int] = None,
         fmin: Optional[float] = None,
@@ -1491,7 +1506,7 @@ class PSV(MainWindow):
             self.removeToolBar(self.annotation_toolbar)
             self.annotation_toolbar.deleteLater()
             self.event_items = []
-        self.setWindowTitle(title)
+        self._set_viewer_title(title)
         if config_manager is not None:
             self.config_manager = config_manager
         config = self.config_manager.config
@@ -1737,15 +1752,19 @@ class PSV(MainWindow):
         )
         view_play.addSeparator()
         (self._add_keyed_menuitem(view_play, " < Reverse one frame", self.single_frame_reverse, "Left"),)
-        self._add_keyed_menuitem(view_play, "<< Reverse jump", self.jump_reverse, "A")
-        self._add_keyed_menuitem(view_play, ">> Forward jump", self.jump_forward, "D")
+        self._viewer_actions["jump_reverse"] = self._add_keyed_menuitem(
+            view_play, "Move view backward", self.jump_reverse, "A"
+        )
+        self._viewer_actions["jump_forward"] = self._add_keyed_menuitem(
+            view_play, "Move view forward", self.jump_forward, "D"
+        )
         self._add_keyed_menuitem(view_play, " > Forward one frame", self.single_frame_advance, "Right")
         view_play.addSeparator()
         self._add_keyed_menuitem(view_play, "Move to previous annotation", self.set_prev_cuepoint, "K")
         self._add_keyed_menuitem(view_play, "Move to next annotation", self.set_next_cuepoint, "L")
         view_play.addSeparator()
-        self._add_keyed_menuitem(view_play, "Zoom in song", self.zoom_in_song, "W")
-        self._add_keyed_menuitem(view_play, "Zoom out song", self.zoom_out_song, "S")
+        self._viewer_actions["zoom_in"] = self._add_keyed_menuitem(view_play, "Zoom in on time", self.zoom_in_song, "W")
+        self._viewer_actions["zoom_out"] = self._add_keyed_menuitem(view_play, "Zoom out on time", self.zoom_out_song, "S")
 
         view_video = self._reset_menu("Video")
         self._add_keyed_menuitem(
@@ -2072,7 +2091,7 @@ class PSV(MainWindow):
         self.preset_panel.selection_changed.connect(self._on_preset_selected)
         self.preset_panel.create_requested.connect(self._create_preset_from_panel)
         self.preset_panel.edit_requested.connect(self._edit_preset_from_panel)
-        self.preset_panel.delete_requested.connect(self._delete_preset_from_panel)
+        self.preset_panel.delete_requested.connect(self._delete_presets_from_panel)
         self.preset_panel.visibility_changed.connect(self._set_preset_visibility)
         self.preset_panel.editability_changed.connect(self._set_preset_editability)
         self.preset_panel.visibility_all_changed.connect(self._set_all_preset_visibility)
@@ -2136,7 +2155,7 @@ class PSV(MainWindow):
             add_splitter_panel("tracks", self.tracks_view, 150)
         add_splitter_panel("waveform", self.slice_view, 100)
         add_splitter_panel("spectrogram", self.spec_view, 400)
-        timeline_height = self.event_timeline.height_for_lanes(len(self._visible_event_names()))
+        timeline_height = self.event_timeline.default_height_for_lanes(len(self._visible_event_names()))
         add_splitter_panel("timeline", self.event_timeline, timeline_height)
         if compact:
             self._panel_widgets["event_table"] = self.events_table
@@ -2355,7 +2374,7 @@ class PSV(MainWindow):
         if event_types_changed:
             self.update_eventtype_selector(selected_name=selected_event_name)
         self.project_panel.set_current_recording(recording.name)
-        self.setWindowTitle(f"{_project_title(self.project)} - {recording.name}")
+        self._set_viewer_title(f"{_project_title(self.project)} - {recording.name}")
         self._force_next_event_table_refresh = True
         self.update_xy()
         self.update_frame()
@@ -2449,7 +2468,7 @@ class PSV(MainWindow):
         splitter = self.center_splitter
         index = splitter.indexOf(self.event_timeline)
         sizes = splitter.sizes()
-        height = self.event_timeline.height_for_lanes(len(self._visible_event_names()))
+        height = self.event_timeline.default_height_for_lanes(len(self._visible_event_names()))
         delta = height - sizes[index]
         if any(sizes[:index]):
             splitter.moveSplitter(splitter.handle(index).y() - delta, index)
@@ -3025,11 +3044,6 @@ class PSV(MainWindow):
 
         buttons = (
             self._build_transport_button(
-                "<<",
-                "Fast Reverse",
-                lambda: self._transport_fast_seek(-1),
-            ),
-            self._build_transport_button(
                 "|<",
                 "Reverse",
                 lambda: self._transport_frame_seek(-1),
@@ -3052,18 +3066,30 @@ class PSV(MainWindow):
                 "Forward",
                 lambda: self._transport_frame_seek(1),
             ),
-            self._build_transport_button(
-                ">>",
-                "Fast Forward",
-                lambda: self._transport_fast_seek(1),
-            ),
         )
-        self._play_button = buttons[2]
+        self._play_button = buttons[1]
         self.playButton = self._play_button
         if compact:
             self._play_button.setFixedSize(32, 26)
         for button in buttons:
             transport_box_layout.addWidget(button)
+
+        navigation = QtWidgets.QHBoxLayout()
+        navigation.setSpacing(2)
+        for key, symbol in (("jump_reverse", "←"), ("jump_forward", "→"), ("zoom_in", "+"), ("zoom_out", "−")):
+            if key == "zoom_in":
+                navigation.addSpacing(4)
+            action = self._viewer_actions[key]
+            shortcut = action.shortcut().toString()
+            action.setIconText(f"{symbol} {shortcut}")
+            action.setToolTip(f"{action.text()} ({shortcut})")
+            button = QtWidgets.QToolButton()
+            button.setProperty("role", "transport")
+            button.setDefaultAction(action)
+            button.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+            button.setAccessibleName(action.text())
+            button.setFixedSize(32, 22)
+            navigation.addWidget(button)
 
         self._slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self._slider.setFocusPolicy(QtCore.Qt.NoFocus)
@@ -3079,6 +3105,7 @@ class PSV(MainWindow):
             self._clock_label.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
 
         layout.addWidget(transport_box)
+        layout.addLayout(navigation)
         label = QtWidgets.QLabel("Playhead")
         label.setProperty("role", "muted")
         layout.addWidget(label)
@@ -3198,10 +3225,6 @@ class PSV(MainWindow):
                     self.update_frame()
             if process_events:
                 self.app.processEvents()
-
-    def _transport_fast_seek(self, direction: int) -> None:
-        if direction:
-            self._seek_playhead(self.t0 + direction * self.span / 2)
 
     def _transport_frame_seek(self, direction: int) -> None:
         if direction:
@@ -4004,13 +4027,19 @@ class PSV(MainWindow):
         self.event_presets[updated.name] = updated
         self._sync_after_event_type_change(selected_name=updated.name)
 
-    def _delete_preset_from_panel(self, name: str):
-        if name not in self.event_times.names:
+    def _delete_presets_from_panel(self, names: list[str]):
+        names = [name for name in names if name in self.event_times]
+        if not names:
             return
+        if len(names) == 1:
+            prompt = f"Delete annotation type '{names[0]}' and all of its annotations"
+        else:
+            prompt = f"Delete {len(names)} annotation types and all of their annotations"
+        scope = " across all recordings in this project" if self.project is not None else ""
         confirmed = QtWidgets.QMessageBox.question(
             self,
-            "Delete Event",
-            f"Delete event '{name}' and all of its annotations?",
+            "Delete Annotation Types",
+            f"{prompt}{scope}?",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
             QtWidgets.QMessageBox.No,
         )
@@ -4019,12 +4048,14 @@ class PSV(MainWindow):
         if self.project is not None:
             current = self.project.recording(self.current_recording_name)
             current.set_annotations(self.event_times)
-            self.project.delete_event_type(name)
+            for name in names:
+                self.project.delete_event_type(name)
             self.event_times = annot.Events(current.annotations)
         else:
-            del self.event_times[name]
-            self.event_times.categories.pop(name, None)
-        self.event_presets.pop(name, None)
+            for name in names:
+                self.event_times.delete_name(name)
+        for name in names:
+            self.event_presets.pop(name, None)
         selected_name = self.event_times.names[0] if self.event_times.names else None
         self._sync_after_event_type_change(selected_name=selected_name)
 
@@ -5441,7 +5472,7 @@ def main(
     mainwin = None
     if not len(source):
         if is_das:
-            mainwin = PSV(xr.Dataset(), title="Deep Audio Segmenter", is_das=True, config_manager=config_manager)
+            mainwin = PSV(xr.Dataset(), is_das=True, config_manager=config_manager)
         else:
             mainwin = MainWindow(media_manifest=manifest)
         mainwin.show()

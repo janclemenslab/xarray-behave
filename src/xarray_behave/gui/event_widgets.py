@@ -30,7 +30,7 @@ EVENT_COLOR_PALETTE: tuple[tuple[str, str], ...] = (
     ("Green", "#42c68d"),
     ("Red", "#ff6a74"),
 )
-EVENT_TIMELINE_MAX_LANES = 5
+EVENT_TIMELINE_DEFAULT_LANES = 5
 EVENT_TIMELINE_LANE_HEIGHT = 20
 EVENT_TIMELINE_LANE_PADDING = 0.1
 WAVEFORM_OVERVIEW_MIN_SECONDS = 4.0
@@ -953,8 +953,6 @@ class ThresholdingPanel(QtWidgets.QWidget):
 
 
 class _PresetRowWidget(QtWidgets.QWidget):
-    selection_requested = QtCore.Signal(str)
-    edit_requested = QtCore.Signal(str)
     visibility_changed = QtCore.Signal(str, bool)
     editability_changed = QtCore.Signal(str, bool)
 
@@ -998,14 +996,6 @@ class _PresetRowWidget(QtWidgets.QWidget):
         self._sync_visibility_button()
         self._sync_editability_button()
 
-    def mousePressEvent(self, event) -> None:
-        self.selection_requested.emit(self._preset_name)
-        super().mousePressEvent(event)
-
-    def mouseDoubleClickEvent(self, event) -> None:
-        self.edit_requested.emit(self._preset_name)
-        super().mouseDoubleClickEvent(event)
-
     def _on_visibility_clicked(self, checked: bool) -> None:
         self._sync_visibility_button()
         self.visibility_changed.emit(self._preset_name, bool(checked))
@@ -1029,7 +1019,7 @@ class EventPresetPanel(QtWidgets.QWidget):
     selection_changed = QtCore.Signal(str)
     create_requested = QtCore.Signal()
     edit_requested = QtCore.Signal(str)
-    delete_requested = QtCore.Signal(str)
+    delete_requested = QtCore.Signal(object)
     visibility_changed = QtCore.Signal(str, bool)
     editability_changed = QtCore.Signal(str, bool)
     visibility_all_changed = QtCore.Signal(bool)
@@ -1070,11 +1060,17 @@ class EventPresetPanel(QtWidgets.QWidget):
 
         self.list_widget = QtWidgets.QListWidget(self)
         self.list_widget.setObjectName("presetList")
-        self.list_widget.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.list_widget.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.list_widget.currentItemChanged.connect(self._on_current_item_changed)
         self.list_widget.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.list_widget.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.list_widget.customContextMenuRequested.connect(self._show_context_menu)
+        for key in (QtCore.Qt.Key_Delete, QtCore.Qt.Key_Backspace):
+            shortcut = QtGui.QShortcut(
+                QtGui.QKeySequence(key), self.list_widget,
+                context=QtCore.Qt.WidgetShortcut, activated=self._emit_delete,
+            )
+            shortcut.setAutoRepeat(False)
         if not compact:
             layout.addWidget(self.list_widget, 1)
 
@@ -1084,6 +1080,8 @@ class EventPresetPanel(QtWidgets.QWidget):
         self.new_button = QtWidgets.QPushButton("New")
         self.edit_button = QtWidgets.QPushButton("Edit")
         self.delete_button = QtWidgets.QPushButton("Delete")
+        self.delete_button.setEnabled(False)
+        self.list_widget.itemSelectionChanged.connect(self._update_delete_button)
         self.new_button.clicked.connect(self.create_requested.emit)
         self.edit_button.clicked.connect(self._emit_edit)
         self.delete_button.clicked.connect(self._emit_delete)
@@ -1104,7 +1102,6 @@ class EventPresetPanel(QtWidgets.QWidget):
             placeholder.setFlags(QtCore.Qt.NoItemFlags)
             self.list_widget.addItem(placeholder)
             self.edit_button.setEnabled(False)
-            self.delete_button.setEnabled(False)
             self._sync_global_buttons()
             self._blocked = False
             return
@@ -1115,8 +1112,6 @@ class EventPresetPanel(QtWidgets.QWidget):
             item.setToolTip(self._format_preset_tooltip(preset))
             self.list_widget.addItem(item)
             row_widget = _PresetRowWidget(preset, self._format_preset_detail(preset), self.list_widget)
-            row_widget.selection_requested.connect(self._select_name)
-            row_widget.edit_requested.connect(self.edit_requested.emit)
             row_widget.visibility_changed.connect(self.visibility_changed.emit)
             row_widget.editability_changed.connect(self.editability_changed.emit)
             item.setSizeHint(row_widget.sizeHint())
@@ -1125,12 +1120,11 @@ class EventPresetPanel(QtWidgets.QWidget):
                 selected_row = row
         self.list_widget.setCurrentRow(selected_row)
         self.edit_button.setEnabled(True)
-        self.delete_button.setEnabled(True)
         self._sync_global_buttons()
         self._blocked = False
 
     def set_current_name(self, name: str | None) -> None:
-        if name is None:
+        if name is None or name == self.current_name():
             return
         self._blocked = True
         for row in range(self.list_widget.count()):
@@ -1168,28 +1162,22 @@ class EventPresetPanel(QtWidgets.QWidget):
         item = self.list_widget.itemAt(position)
         if item is None or not item.data(QtCore.Qt.UserRole):
             return
-        self.list_widget.setCurrentItem(item)
+        if item.isSelected():
+            self.list_widget.setCurrentItem(item, QtCore.QItemSelectionModel.NoUpdate)
+        else:
+            self.list_widget.setCurrentItem(item)
         menu = QtWidgets.QMenu(self)
         menu.addAction("Edit", self._emit_edit)
         menu.addAction("Delete", self._emit_delete)
         menu.exec_(self.list_widget.viewport().mapToGlobal(position))
 
     def _emit_delete(self) -> None:
-        name = self.current_name()
-        if name:
-            self.delete_requested.emit(name)
+        names = [item.data(QtCore.Qt.UserRole) for item in self.list_widget.selectedItems()]
+        if names:
+            self.delete_requested.emit(names)
 
-    def _select_name(self, name: str) -> None:
-        for row in range(self.list_widget.count()):
-            item = self.list_widget.item(row)
-            item_name = item.data(QtCore.Qt.UserRole) if item is not None else None
-            if item_name != name:
-                continue
-            if self.list_widget.currentRow() == row:
-                self.selection_changed.emit(name)
-                return
-            self.list_widget.setCurrentRow(row)
-            return
+    def _update_delete_button(self) -> None:
+        self.delete_button.setEnabled(bool(self.list_widget.selectedItems()))
 
     def _emit_visibility_all(self) -> None:
         self.visibility_all_changed.emit(bool(self._visibility_all_target))
@@ -1816,7 +1804,7 @@ class EventBarsView(pg.PlotWidget):
     def _sync_lane_scrollbar(self) -> None:
         # Allow one pixel for layout rounding at the default lane height.
         space = (self.getViewBox().height() + 1) / EVENT_TIMELINE_LANE_HEIGHT - 2 * EVENT_TIMELINE_LANE_PADDING
-        count = max(1, min(int(space), EVENT_TIMELINE_MAX_LANES, len(self._rows)))
+        count = max(1, min(int(space), len(self._rows)))
         scroll_limit = max(0, len(self._rows) - count)
         self.lane_scrollbar.setPageStep(count)
         self.lane_scrollbar.setRange(0, scroll_limit)
@@ -2006,14 +1994,11 @@ class EventTimelineWidget(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
         self.events = EventBarsView()
-        max_height = self.height_for_lanes(EVENT_TIMELINE_MAX_LANES)
-        self.events.setMaximumHeight(max_height)
         self.waveform = WaveformPane() if show_waveform else None
         self.splitter = None
         if self.waveform is None:
-            minimum_height = self.height_for_lanes(1)
+            minimum_height = self.default_height_for_lanes(1)
             self.setMinimumHeight(minimum_height)
-            self.setMaximumHeight(max_height)
             self.events.setMinimumHeight(minimum_height)
             layout.addWidget(self.events)
         else:
@@ -2031,11 +2016,11 @@ class EventTimelineWidget(QtWidgets.QWidget):
         self.events.event_changed.connect(self.event_changed.emit)
         self.events.event_created.connect(self.event_created.emit)
 
-    def height_for_lanes(self, lane_count: int) -> int:
+    def default_height_for_lanes(self, lane_count: int) -> int:
         plot = self.events.getPlotItem()
         _, top, _, bottom = plot.layout.getContentsMargins()
         axis_height = plot.getAxis("bottom").minimumHeight()
-        lanes = min(EVENT_TIMELINE_MAX_LANES, max(1, lane_count))
+        lanes = min(EVENT_TIMELINE_DEFAULT_LANES, max(1, lane_count))
         lanes_height = EVENT_TIMELINE_LANE_HEIGHT * (lanes + 2 * EVENT_TIMELINE_LANE_PADDING)
         return int(np.ceil(top + bottom + axis_height + lanes_height))
 
