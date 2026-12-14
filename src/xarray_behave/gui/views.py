@@ -285,8 +285,9 @@ class TraceView(pg.PlotWidget):
             env_line = pg.PlotCurveItem(x=x, y=self.m.envelope[:: self.m.step], pen=pg.mkPen(color=[196, 98, 98], width=1))
             self.addItem(env_line)
 
-    def add_segment(self, onset, offset, region_typeindex, brush=None, pen=None, movable=True, text=None):
+    def add_segment(self, onset, offset, region_typeindex, *, row_index, brush=None, pen=None, movable=True, text=None):
         region = SegmentItem((onset, offset), region_typeindex, self.xrange, brush=brush, pen=pen, movable=movable)
+        region.row_index = row_index
         if text is not None:
             pg.InfLineLabel(region.lines[1], text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
 
@@ -295,12 +296,13 @@ class TraceView(pg.PlotWidget):
             # update duration in label via region.sigRegionChanged.connect()
             region.sigRegionChangeFinished.connect(self.m.on_region_change_finished)
 
-    def add_event(self, xx, event_type, pen, movable=False, text=None):
+    def add_event(self, xx, event_type, pen, *, row_indices, movable=False, text=None):
         if not len(xx):
             return
 
-        for x in xx:
+        for x, row_index in zip(xx, row_indices, strict=True):
             line = EventItem(x, event_type, self.xrange, movable=movable, angle=90, pen=pen)
+            line.row_index = row_index
             if text is not None:
                 pg.InfLineLabel(line, text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
             line.sigPositionChangeFinished.connect(self.m.on_position_change_finished)
@@ -401,7 +403,9 @@ class SpecView(pg.ImageView):
             return None
 
     def clear_annotations(self):
-        [self.removeItem(item) for item in self.old_items]  # remove annotations <- slowest part of update_spec!!!
+        for item in self.old_items:
+            self.removeItem(item)
+        self.old_items.clear()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -444,10 +448,9 @@ class SpecView(pg.ImageView):
         self.imageItem.update()
 
     def update_spec(self, x, y):
-        # tuple-ify y for caching
         mel = self.m.spec_mel
         self.S, f, t = self._calc_spec(
-            tuple(y), self.m.spec_win, self.m.spec_compression_ratio, self.m.fmin, self.m.fmax, self.m.spec_denoise, mel
+            y, self.m.spec_win, self.m.spec_compression_ratio, self.m.fmin, self.m.fmax, self.m.spec_denoise, mel
         )
         if self.S.size == 0 or len(f) == 0 or len(t) == 0:
             self.clear()
@@ -484,7 +487,7 @@ class SpecView(pg.ImageView):
         self.pos_line.setValue(self.m.t0 / self.m.fs_song)
 
     def _calc_spec(self, y, spec_win, spec_compression_ratio, fmin, fmax, spec_denoise: bool, mel: bool):
-        y = np.array(y).astype(float)
+        y = np.asarray(y, dtype=float)
         # signal.spectrogram will internally limit spec_win to len(y)
         # and will throw error since noverlap will then be too big
         spec_win = min(len(y), spec_win)
@@ -556,10 +559,11 @@ class SpecView(pg.ImageView):
             fmin, fmax = 0.0, nyquist
         return fmin, fmax
 
-    def add_segment(self, onset, offset, region_typeindex, brush=None, pen=None, movable=True, text=None):
+    def add_segment(self, onset, offset, region_typeindex, *, row_index, brush=None, pen=None, movable=True, text=None):
         region = SegmentItem(
             (onset, offset), region_typeindex, self.xrange, time_bounds=(onset, offset), brush=brush, pen=pen, movable=movable
         )
+        region.row_index = row_index
         if text is not None:
             pg.InfLineLabel(region.lines[1], text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
 
@@ -568,12 +572,13 @@ class SpecView(pg.ImageView):
         if movable:
             region.sigRegionChangeFinished.connect(self.m.on_region_change_finished)
 
-    def add_event(self, xx, event_type, pen, movable=False, text=None):
+    def add_event(self, xx, event_type, pen, *, row_indices, movable=False, text=None):
         if not len(xx):
             return
 
-        for x in xx:
+        for x, row_index in zip(xx, row_indices, strict=True):
             line = EventItem(x, event_type, self.xrange, time_pos=x, movable=movable, angle=90, pen=pen)
+            line.row_index = row_index
             if text is not None:
                 pg.InfLineLabel(line, text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
             line.sigPositionChangeFinished.connect(self.m.on_position_change_finished)
@@ -588,8 +593,7 @@ class SpecView(pg.ImageView):
 
     def _click(self, event):
         event.accept()
-        pos = event.pos()[0]
-        mouseT = self.pos_to_time(pos) * self.t_step
+        mouseT = self.imageItem.mapToParent(event.pos()).x()
         self.callback(mouseT, event.button())
 
 

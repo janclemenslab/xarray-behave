@@ -406,13 +406,14 @@ class EventsTableWidget(QtWidgets.QWidget):
         self.table.horizontalHeader().setSectionsClickable(True)
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(self._COL_START, QtCore.Qt.AscendingOrder)
+        self._initial_time_widths_pending = True
         if compact:
             header = self.table.horizontalHeader()
             header.setStretchLastSection(False)
-            header.setMinimumSectionSize(52)
             header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
-            for column, width in enumerate((90, 85, 85, 90, 62)):
-                self.table.setColumnWidth(column, width)
+            self.table.setColumnWidth(self._COL_TYPE, 90)
+            self.table.setColumnWidth(self._COL_DURATION, 90)
+            self.table.setColumnWidth(self._COL_CHANNEL, 62)
         self._type_delegate = _EventTypeDelegate(self)
         self.table.setItemDelegateForColumn(self._COL_TYPE, self._type_delegate)
         self.table.selectionModel().selectionChanged.connect(lambda _selected, _deselected: self._emit_selection())
@@ -427,6 +428,20 @@ class EventsTableWidget(QtWidgets.QWidget):
         row.addWidget(self.window_filter_checkbox)
         row.addStretch(1)
         layout.addLayout(row)
+
+    def showEvent(self, event):  # noqa: N802 - Qt override
+        super().showEvent(event)
+        if self._initial_time_widths_pending:
+            header = self.table.horizontalHeader()
+            # Qt's sortable-header hint reserves the full header height for the arrow.
+            option = QtWidgets.QStyleOptionHeader()
+            header.initStyleOption(option)
+            arrow_width = header.style().subElementRect(QtWidgets.QStyle.SE_HeaderArrow, option, header).width()
+            header.setSortIndicatorShown(False)
+            for column in (self._COL_START, self._COL_STOP):
+                header.resizeSection(column, header.sectionSizeHint(column) + arrow_width)
+            header.setSortIndicatorShown(True)
+            self._initial_time_widths_pending = False
 
     @property
     def sync_enabled(self) -> bool:
@@ -1678,13 +1693,14 @@ class WaveformPane(pg.PlotWidget):
             self.removeItem(item)
         self._annotation_items = []
 
-    def add_segment(self, onset, offset, region_typeindex, brush=None, pen=None, movable=True, text=None) -> None:
+    def add_segment(self, onset, offset, region_typeindex, *, row_index, brush=None, pen=None, movable=True, text=None) -> None:
         region = pg.LinearRegionItem(values=(onset, offset), movable=movable, brush=brush)
         region.event_index = region_typeindex
         region.bounds = (onset, offset)
         if pen is not None:
             for line in region.lines:
                 line.setPen(pen)
+        region.row_index = row_index
         if text is not None:
             pg.InfLineLabel(region.lines[1], text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
         self.addItem(region)
@@ -1692,13 +1708,14 @@ class WaveformPane(pg.PlotWidget):
         if movable and self.region_changed_callback is not None:
             region.sigRegionChangeFinished.connect(self.region_changed_callback)
 
-    def add_event(self, xx, event_type, pen, movable=False, text=None) -> None:
+    def add_event(self, xx, event_type, pen, *, row_indices, movable=False, text=None) -> None:
         if not len(xx):
             return
-        for x in xx:
+        for x, row_index in zip(xx, row_indices, strict=True):
             line = pg.InfiniteLine(pos=x, angle=90, movable=movable, pen=pen)
             line.event_index = event_type
             line.position = x
+            line.row_index = row_index
             if text is not None:
                 pg.InfLineLabel(line, text, color=TEXT_MUTED, position=0.95, rotateAxis=(1, 0), anchor=(1, 1))
             self.addItem(line)
@@ -1790,8 +1807,10 @@ class EventBarsView(pg.PlotWidget):
         self._redraw()
 
     def set_selected_ids(self, selected_ids: Iterable[str]) -> None:
-        self._selected_ids = set(selected_ids)
-        self._redraw()
+        selected_ids = set(selected_ids)
+        if selected_ids != self._selected_ids:
+            self._selected_ids = selected_ids
+            self._redraw()
 
     def set_playhead(self, seconds: float) -> None:
         self._playhead.setPos(float(seconds))

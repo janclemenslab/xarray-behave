@@ -372,25 +372,37 @@ class MainWindow(QtWidgets.QMainWindow):
         return self.bar.addMenu(title)
 
     def closeEvent(self, event):
-        if self.project is not None and not self._switching_project:
-            self._capture_project_state()
-            if self.project.is_dirty:
-                choice = QtWidgets.QMessageBox.warning(
-                    self,
-                    "Unsaved project changes",
-                    "Save changes before closing?",
-                    QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
-                    QtWidgets.QMessageBox.Save,
-                )
-                if choice == QtWidgets.QMessageBox.Cancel:
-                    event.ignore()
-                    return
-                if choice == QtWidgets.QMessageBox.Save and not self.save_project():
-                    event.ignore()
-                    return
+        for window in self.findChildren(QtWidgets.QMainWindow):
+            if hasattr(window, "is_busy") and window.is_busy():
+                window.raise_()
+                window.activateWindow()
+                event.ignore()
+                return
+        if self._switching_project:
             self._finish_close(event, save_global=False)
             return
-        self._finish_close(event, save_global=True)
+        if self.project is not None:
+            self._capture_project_state()
+            dirty = self.project.is_dirty
+        else:
+            dirty = hasattr(self, "_saved_annotations") and self._annotations_changed()
+        if dirty:
+            choice = QtWidgets.QMessageBox.warning(
+                self,
+                "Unsaved project changes" if self.project is not None else "Unsaved annotations",
+                "Save changes before closing?",
+                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
+                QtWidgets.QMessageBox.Save,
+            )
+            if choice == QtWidgets.QMessageBox.Cancel:
+                event.ignore()
+                return
+            save = self.save_annotations if hasattr(self, "_saved_annotations") else self.save_project
+            if choice == QtWidgets.QMessageBox.Save and not save():
+                event.ignore()
+                return
+        save_global = self.project is None or (not self.project.is_saved and len(self.project.recordings) <= 1)
+        self._finish_close(event, save_global=save_global)
 
     def _finish_close(self, event, *, save_global: bool) -> None:
         if save_global:
@@ -875,21 +887,20 @@ class MainWindow(QtWidgets.QMainWindow):
             with_channels (bool, optional): Add channels column to file. Defaults to True.
             qt_keycode ([type], optional): [description]. Defaults to None.
         """
-        if which_events is None:
-            which_events = self.event_times.names
-        samplerate = self.fs_song
-        event_times = annot.Events(self.event_times)
-        for name in event_times.names:
-            if name not in which_events:
-                event_times.delete_name(name)
-            else:
-                if match_to_samples:
-                    idx = utils.find_nearest_idx(self.ds.sampletime, event_times[name])
-                    expected_time = idx / samplerate
-                    error = expected_time - event_times[name]
-                    times_correct = self.ds.sampletime.data[idx] + error
-                    event_times[name] = times_correct
-                event_times[name] = event_times.filter_range(name, start_seconds, end_seconds) - start_seconds
+        event_times = annot.Events()
+        for name in self.event_times.names:
+            if which_events is not None and name not in which_events:
+                continue
+            rows = self.event_times[name].astype(float, copy=True)
+            if match_to_samples and len(rows):
+                idx = utils.find_nearest_idx(self.ds.sampletime, rows[:, :2])
+                rows[:, :2] = idx / self.fs_song
+            if start_seconds != 0 or end_seconds != np.inf:
+                start, stop = rows[:, 0], rows[:, 1]
+                # Half-open window. Include points at its start and clip crossing segments.
+                rows = rows[(start < end_seconds) & ((stop > start_seconds) | (start == start_seconds))]
+                rows[:, :2] = np.clip(rows[:, :2], start_seconds, end_seconds) - start_seconds
+            event_times.add_name(name, times=rows)
 
         df = event_times.to_df(preserve_empty=preserve_empty, with_channels=with_channels)
         self._write_annotation_csv(savefilename, df)
@@ -910,17 +921,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
         prediction_rows = rows if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows)
         added = 0
-        for row in prediction_rows.itertuples(index=False):
-            name = str(row.name)
-            start_seconds = float(row.start_seconds) + time_offset_seconds
-            stop_seconds = float(row.stop_seconds) + time_offset_seconds
-            if not np.isfinite(start_seconds) or not np.isfinite(stop_seconds):
-                continue
-
-            category = "event"
-
-            self.event_times.add_time(name + suffix, start_seconds, stop_seconds, category=category)
-            added += 1
+        for name, group in prediction_rows.groupby("name", sort=False):
+            times = group[["start_seconds", "stop_seconds"]].to_numpy(dtype=float)
+            times = np.sort(times[np.isfinite(times).all(axis=1)], axis=1) + time_offset_seconds
+            if len(times):
+                values = np.column_stack((times, np.full(len(times), -1)))
+                self.event_times.add_name(str(name) + suffix, times=values, append=True)
+                added += len(times)
         return added
 
     def _refresh_annotations_after_das(self):
@@ -2419,31 +2426,6 @@ class PSV(MainWindow):
 
     def export_annotations(self, qt_keycode=None):
         return MainWindow.save_annotations(self, qt_keycode)
-
-    def closeEvent(self, event):
-        if self.project is None:
-            super().closeEvent(event)
-            return
-        if self._switching_project:
-            self._finish_close(event, save_global=False)
-            return
-        self._capture_project_state()
-        if self.project.is_dirty:
-            choice = QtWidgets.QMessageBox.warning(
-                self,
-                "Unsaved project changes",
-                "Save changes before closing?",
-                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
-                QtWidgets.QMessageBox.Save,
-            )
-            if choice == QtWidgets.QMessageBox.Cancel:
-                event.ignore()
-                return
-            if choice == QtWidgets.QMessageBox.Save and not self.save_annotations():
-                event.ignore()
-                return
-        save_global = not self.project.is_saved and len(self.project.recordings) <= 1
-        self._finish_close(event, save_global=save_global)
 
     def _finish_close(self, event, *, save_global: bool) -> None:
         self._autosave_timer.stop()
@@ -4225,15 +4207,16 @@ class PSV(MainWindow):
         channel = self.current_channel_index
         return -1 if channel is None else channel
 
-    def _filter_event_rows_for_audio_channel(self, rows):
-        channel_filter = self._audio_event_channel_filter()
-        if channel_filter is None or len(rows) == 0:
-            return rows
-        channels = np.full(rows.shape[0], -1, dtype=int)
-        if rows.shape[1] > 2:
-            finite_channels = np.isfinite(rows[:, 2])
-            channels[finite_channels] = rows[finite_channels, 2].astype(int)
-        return rows[channels == int(channel_filter)]
+    def _event_at_trace_position(self, seconds, name=None):
+        # Use the same row indices and channel filter as the annotation table.
+        records = event_widgets.records_from_events(
+            self.event_times,
+            start_seconds=max(seconds - 0.05, self._sample_seconds(self.time0)),
+            stop_seconds=min(seconds + 0.05, self._sample_seconds(max(self.time0, self.time1 - 1))),
+            channel_filter=self._audio_event_channel_filter(),
+        )
+        candidates = (r for r in records if (name is None or r.name == name) and self._event_type_can_edit(r.name))
+        return min(candidates, key=lambda r: min(abs(seconds - r.start_seconds), abs(seconds - r.stop_seconds)), default=None)
 
     def _audio_playback_all_channels(self) -> bool:
         return bool(self._audio_settings().playback_all)
@@ -4338,8 +4321,13 @@ class PSV(MainWindow):
         self._update_xy_with_event_table_refresh()
 
     def _update_xy_with_event_table_refresh(self):
-        self._force_next_event_table_refresh = True
-        self.update_xy()
+        if not hasattr(self, "spec_view") or self.show_tracks:
+            self._force_next_event_table_refresh = True
+            self.update_xy()
+            return
+        self.slice_view.clear_annotations()
+        self.spec_view.clear_annotations()
+        self._refresh_event_overlays(force_table=True)
 
     def _on_events_table_selection(self, records):
         if not hasattr(self, "event_timeline"):
@@ -4405,9 +4393,10 @@ class PSV(MainWindow):
         for name, indices in by_name.items():
             if name not in self.event_times:
                 continue
-            for index in sorted(indices, reverse=True):
-                if index < len(self.event_times[name]):
-                    self.event_times[name] = np.delete(self.event_times[name], index, axis=0)
+            rows = self.event_times[name]
+            valid = [index for index in indices if 0 <= index < len(rows)]
+            if valid:
+                self.event_times[name] = np.delete(rows, valid, axis=0)
         self._after_event_edit()
 
     def _on_timeline_event_created(self, name: str, start_seconds: float, stop_seconds: float):
@@ -4453,18 +4442,6 @@ class PSV(MainWindow):
             self.event_times[record.name][record.index, :2] = [start_seconds, stop_seconds]
             self._after_event_edit()
 
-    def _update_event_time_by_bounds(
-        self, name: str, old_start: float, old_stop: float, new_start: float, new_stop: float
-    ) -> bool:
-        if name not in self.event_times:
-            return False
-        rows = self.event_times[name]
-        hits = np.isclose(rows[:, 0], old_start) & np.isclose(rows[:, 1], old_stop)
-        if not np.any(hits):
-            return False
-        rows[hits, :2] = [new_start, new_stop]
-        return True
-
     def _move_event_records(self, records, new_name: str, start_seconds: float = None, stop_seconds: float = None):
         if not self._event_type_can_edit(new_name):
             return
@@ -4478,22 +4455,21 @@ class PSV(MainWindow):
         for old_name, grouped in by_name.items():
             if old_name not in self.event_times:
                 continue
-            for record in sorted(grouped, key=lambda item: item.index, reverse=True):
-                if record.index >= len(self.event_times[old_name]):
+            source = self.event_times[old_name]
+            moved, indices = [], []
+            for record in grouped:
+                if not 0 <= record.index < len(source):
                     continue
-                row = self.event_times[old_name][record.index].copy()
-                self.event_times[old_name] = np.delete(self.event_times[old_name], record.index, axis=0)
-                row[0] = record.start_seconds if start_seconds is None else start_seconds
-                row[1] = record.stop_seconds if stop_seconds is None else stop_seconds
-                row[0], row[1] = self._bounds_for_event_edit(
-                    new_name,
-                    record.start_seconds,
-                    record.stop_seconds,
-                    row[0],
-                    row[1],
-                    changed_edge="move",
+                start, stop = self._bounds_for_event_edit(
+                    new_name, record.start_seconds, record.stop_seconds,
+                    record.start_seconds if start_seconds is None else start_seconds,
+                    record.stop_seconds if stop_seconds is None else stop_seconds, changed_edge="move",
                 )
-                self.event_times.add_time(new_name, row[0], row[1], category="event", channel=int(row[2]))
+                moved.append([start, stop, source[record.index, 2]])
+                indices.append(record.index)
+            if moved:
+                self.event_times[old_name] = np.delete(source, indices, axis=0)
+                self.event_times.add_name(new_name, times=np.asarray(moved), append=True)
         self._after_event_edit()
 
     def _add_keyed_menuitem(
@@ -5016,12 +4992,14 @@ class PSV(MainWindow):
             self.spec_view.clear()
             self.spec_view.hide()
 
-        if self.show_songevents and (self.show_tracks or self.show_spec or self.show_trace):
-            self.plot_song_events(self.x)
-
-        force_event_table = bool(getattr(self, "_force_next_event_table_refresh", False))
+        self._refresh_event_overlays(force_table=getattr(self, "_force_next_event_table_refresh", False))
         self._force_next_event_table_refresh = False
-        self._refresh_event_widgets(sync_table_to_view=True, force_table=force_event_table)
+
+    def _refresh_event_overlays(self, *, force_table):
+        self._clear_pending_event_preview()
+        if self.show_songevents and len(self.x) and (self.show_tracks or self.show_spec or self.show_trace):
+            self.plot_song_events(self.x)
+        self._refresh_event_widgets(sync_table_to_view=True, force_table=force_table)
 
     def update_frame(self):
         if self.movie_view is not None:
@@ -5042,73 +5020,28 @@ class PSV(MainWindow):
 
             event_pen = pg.mkPen(color=self.eventtype_colors[event_index], width=3)
             event_brush = pg.mkBrush(color=[*self.eventtype_colors[event_index], 25])
-            events_in_view = self.event_times.filter_range(event_name, x[0], x[-1], strict=False)
-
-            if self.show_event_text:
-                event_text = event_name
-            else:
-                event_text = None
-
-            events_in_view = self._filter_event_rows_for_audio_channel(events_in_view)
-            point_like = events_in_view[:, 0] == events_in_view[:, 1] if len(events_in_view) else []
-            interval_events = events_in_view[~point_like] if len(events_in_view) else []
-            point_events = events_in_view[point_like] if len(events_in_view) else []
-            if len(interval_events):
-                for onset, offset in zip(interval_events[:, 0], interval_events[:, 1]):
-                    if self.show_trace:
-                        self.slice_view.add_segment(
-                            onset,
-                            offset,
-                            event_index,
-                            brush=event_brush,
-                            pen=event_pen,
-                            movable=movable,
-                            text=event_text,
-                        )
-                    if self.show_tracks:
-                        self.tracks_view.add_segment(
-                            onset,
-                            offset,
-                            event_index,
-                            brush=event_brush,
-                            pen=event_pen,
-                            movable=movable,
-                            text=event_text,
-                        )
-                    if self.show_spec:
-                        self.spec_view.add_segment(
-                            onset,
-                            offset,
-                            event_index,
-                            brush=event_brush,
-                            pen=event_pen,
-                            movable=movable,
-                            text=event_text,
-                        )
-            if len(point_events):
-                if self.show_trace:
-                    self.slice_view.add_event(
-                        point_events[:, 0],
-                        event_index,
-                        event_pen,
-                        movable=movable,
-                        text=event_text,
+            rows = self.event_times[event_name]
+            visible = (rows[:, 1] >= x[0]) & (rows[:, 0] <= x[-1])
+            channel = self._audio_event_channel_filter()
+            if channel is not None:
+                visible &= np.nan_to_num(rows[:, 2], nan=-1) == channel
+            point = rows[:, 0] == rows[:, 1]
+            point_indices = np.flatnonzero(visible & point)
+            segment_indices = np.flatnonzero(visible & ~point)
+            event_text = event_name if self.show_event_text else None
+            for enabled, attr in ((self.show_trace, "slice_view"), (self.show_tracks, "tracks_view"), (self.show_spec, "spec_view")):
+                if not enabled:
+                    continue
+                view = getattr(self, attr)
+                for index in segment_indices:
+                    view.add_segment(
+                        *rows[index, :2], event_index, row_index=index,
+                        brush=event_brush, pen=event_pen, movable=movable, text=event_text,
                     )
-                if self.show_tracks:
-                    self.tracks_view.add_event(
-                        point_events[:, 0],
-                        event_index,
-                        event_pen,
-                        movable=movable,
-                        text=event_text,
-                    )
-                if self.show_spec:
-                    self.spec_view.add_event(
-                        point_events[:, 0],
-                        event_index,
-                        event_pen,
-                        movable=movable,
-                        text=event_text,
+                if len(point_indices):
+                    view.add_event(
+                        rows[point_indices, 0], event_index, event_pen, row_indices=point_indices,
+                        movable=movable, text=event_text,
                     )
         self._plot_pending_event_preview(x)
 
@@ -5187,14 +5120,7 @@ class PSV(MainWindow):
             new_region[1],
             changed_edge=changed_edge,
         )
-        if not self._update_event_time_by_bounds(
-            event_name_to_move,
-            region.bounds[0],
-            region.bounds[1],
-            new_region[0],
-            new_region[1],
-        ):
-            self.event_times.move_time(event_name_to_move, region.bounds, new_region)
+        self.event_times[event_name_to_move][region.row_index, :2] = new_region
         logger.info(
             f"  Moved {event_name_to_move} from t=[{region.bounds[0]:1.4f}:{region.bounds[1]:1.4f}] to [{new_region[0]:1.4f}:{new_region[1]:1.4f}] seconds."
         )
@@ -5220,14 +5146,7 @@ class PSV(MainWindow):
             new_position,
             changed_edge="move",
         )
-        if not self._update_event_time_by_bounds(
-            event_name_to_move,
-            position.position,
-            position.position,
-            new_position,
-            new_stop,
-        ):
-            self.event_times.move_time(event_name_to_move, position.position, new_position)
+        self.event_times[event_name_to_move][position.row_index, :2] = [new_position, new_stop]
         logger.info(f"  Moved {event_name_to_move} from t={position.position:1.4f} to {new_position:1.4f} seconds.")
 
         self._update_xy_with_event_table_refresh()
@@ -5295,28 +5214,9 @@ class PSV(MainWindow):
 
             if not self.edit_only_current_events or not self._event_type_can_edit(self.current_event_name):
                 return
-            else:
-                current_event_name = self.current_event_name
-
-            editable_events = self._event_times_for_names(self._editable_visible_event_names())
-            old_name = editable_events._get_name_of_nearest(
-                mouseT,
-                min_time=self._sample_seconds(self.time0),
-                max_time=self._sample_seconds(max(self.time0, self.time1 - 1)),
-            )
-            if old_name is None:
-                return
-            changed_time, old_name, new_name = self.event_times.change_name(
-                time=mouseT,
-                new_name=current_event_name,
-                tol=0.05,
-                min_time=self._sample_seconds(self.time0),
-                max_time=self._sample_seconds(max(self.time0, self.time1 - 1)),
-                old_name=old_name,
-            )
-            if changed_time is not None:
-                logger.info(f"  Changed event at {changed_time[0]:1.4f}:{changed_time[1]:1.4f} from {old_name} to {new_name}.")
-                self._update_xy_with_event_table_refresh()
+            record = self._event_at_trace_position(mouseT)
+            if record and record.name != self.current_event_name:
+                self._on_events_table_type_changed([record], self.current_event_name)
         elif mouseButton == QtCore.Qt.MouseButton.LeftButton:  # add event
             if self.current_event_index is not None and self._event_type_can_edit(self.current_event_name):
                 preset = self._event_preset(self.current_event_name)
@@ -5353,28 +5253,11 @@ class PSV(MainWindow):
             self.slice_view.setCursor(QtGui.QCursor(QtCore.Qt.ArrowCursor))
             self._clear_pending_event_creation()
 
-            if not self.edit_only_current_events:
-                editable_events = self._event_times_for_names(self._editable_visible_event_names())
-                current_event_name = editable_events._get_name_of_nearest(
-                    mouseT,
-                    min_time=self._sample_seconds(self.time0),
-                    max_time=self._sample_seconds(max(self.time0, self.time1 - 1)),
-                )
-            else:
-                current_event_name = self.current_event_name
-
-            if current_event_name is None or not self._event_type_can_edit(current_event_name):
+            if self.edit_only_current_events and self.current_event_name is None:
                 return
-            deleted_name, deleted_time = self.event_times.delete_time(
-                time=mouseT,
-                name=current_event_name,
-                tol=0.05,
-                min_time=self._sample_seconds(self.time0),
-                max_time=self._sample_seconds(max(self.time0, self.time1 - 1)),
-            )
-            if len(deleted_time):
-                logger.info(f"  Deleted {deleted_name} at t={deleted_time[0]:1.4f}:{deleted_time[1]:1.4f} seconds.")
-            self._update_xy_with_event_table_refresh()
+            record = self._event_at_trace_position(mouseT, self.current_event_name if self.edit_only_current_events else None)
+            if record:
+                self._on_events_table_delete([record])
 
     def play_audio(self, qt_keycode):
         """Play the visible audio window using Qt audio."""

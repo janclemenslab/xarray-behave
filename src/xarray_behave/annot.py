@@ -319,7 +319,7 @@ class Events(UserDict):
             nearest_stop = None
 
         if nearest_start is None and nearest_stop is None:
-            return None, []
+            return None
 
         if np.abs(nearest_start - time) < np.abs(nearest_stop - time):
             index = np.where(self.start_seconds(name) == nearest_start)[0][0]
@@ -377,7 +377,7 @@ class Events(UserDict):
             changed_time = self[name][index, :]
             old_name = name
             self[old_name] = np.delete(self[old_name], index, axis=0)
-            self.add_time(new_name, *changed_time)
+            self.add_time(new_name, changed_time[0], changed_time[1], channel=changed_time[2])
             return changed_time, old_name, new_name
         else:
             return None, None, None

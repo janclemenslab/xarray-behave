@@ -132,6 +132,14 @@ def test_compact_dark_style_is_default_even_with_saved_light_theme(tmp_path, qtb
     assert window.events_table.isVisible()
 
     header = window.events_table.table.horizontalHeader()
+    assert header.isSortIndicatorShown()
+    header.setSortIndicatorShown(False)
+    arrow_option = QtWidgets.QStyleOptionHeader()
+    header.initStyleOption(arrow_option)
+    arrow_width = header.style().subElementRect(QtWidgets.QStyle.SE_HeaderArrow, arrow_option, header).width()
+    for column in (EventsTableWidget._COL_START, EventsTableWidget._COL_STOP):
+        assert header.sectionSize(column) == header.sectionSizeHint(column) + arrow_width
+    header.setSortIndicatorShown(True)
     width = header.sectionSize(0)
     edge = QtCore.QPoint(header.sectionViewportPosition(1) - 1, header.height() // 2)
     target = edge + QtCore.QPoint(25, 0)
@@ -1668,20 +1676,23 @@ def test_visible_event_times_filters_hidden_presets():
     assert visible.names == ["song"]
 
 
-def test_selected_channel_event_filter_is_exact():
-    rows = np.array([[0.1, 0.1, -1], [0.2, 0.2, 0], [0.3, 0.3, 1]])
-    window = PSV.__new__(PSV)
+def test_selected_channel_event_filter_is_exact(qtbot, tmp_path):
+    ds = _audio_dataset(Events({"pulse": [[0, 0, -1], [0, 0, 0], [0, 0, 1]], "click": []}))
+    ds["song"] = ds.song_raw.mean("channels", keep_attrs=True)
+    window = PSV(ds, config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
     window.audio_channel_settings = AudioChannelSettings(events_all=False)
-    window.cb2 = type("ChannelCombo", (), {"currentText": lambda self: "Channel 0"})()
+    window.cb2.setCurrentText("Channel 0")
 
-    filtered = window._filter_event_rows_for_audio_channel(rows)
+    record = window._event_at_trace_position(0)
+    assert record.index == 1
+    window._on_events_table_type_changed([record], "click")
+    np.testing.assert_array_equal(window.event_times["click"], [[0, 0, 0]])
+    np.testing.assert_array_equal(window.event_times["pulse"][:, 2], [-1, 1])
 
-    np.testing.assert_array_equal(filtered[:, 2], np.array([0]))
-
-    window.cb2 = type("ChannelCombo", (), {"currentText": lambda self: "Merged channels"})()
-    filtered = window._filter_event_rows_for_audio_channel(rows)
-
-    np.testing.assert_array_equal(filtered[:, 2], np.array([-1]))
+    window.cb2.setCurrentText("Merged channels")
+    window._on_events_table_delete([window._event_at_trace_position(0)])
+    np.testing.assert_array_equal(window.event_times["pulse"][:, 2], [1])
 
 
 def test_locked_preset_blocks_timeline_creation():
@@ -2632,27 +2643,28 @@ def test_locked_fixed_duration_table_start_edit_moves_whole_event():
 
 def test_point_event_drag_accepts_qpointf_and_persists():
     class Position:
+        row_index = 1
         event_index = 0
-        position = 1.0
+        position = 3600.0
 
         def pos(self):
             return QtCore.QPointF(2.0, 0.0)
 
     window = PSV.__new__(PSV)
     window.edit_only_current_events = False
-    window.event_times = Events({"pulse": np.array([[1.0, 1.0, -1]])})
+    window.event_times = Events({"pulse": np.array([[3600., 3600., 0], [3600., 3600., 1], [3600.03, 3600.03, 1]])})
     window.event_presets = {
         "pulse": EventTypePreset("pulse", fixed_duration=True, duration_seconds=0.0, duration_editable=False)
     }
     window.eventList = [(0, "pulse")]
     window._current_event_name = "pulse"
-    window.tmax = 10_000
+    window.tmax = 4_000_000
     window.fs_song = 1_000
     window.update_xy = lambda: None
 
     window.on_position_change_finished(Position())
 
-    np.testing.assert_allclose(window.event_times["pulse"][0, :2], [2.0, 2.0])
+    np.testing.assert_allclose(window.event_times["pulse"], [[3600., 3600., 0], [2., 2., 1], [3600.03, 3600.03, 1]])
 
 
 def test_spectrogram_view_opens_settings_dialog(monkeypatch):
@@ -2941,6 +2953,32 @@ def test_audio_bandpass_settings_recompute_from_original_samples(tmp_path, qtbot
     settings.reject()
 
 
+def test_modified_audio_close_requires_decision(qtbot, tmp_path, monkeypatch):
+    window = PSV(_audio_dataset(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    box = QtWidgets.QMessageBox
+    prompts = []
+    choice = box.Cancel
+    monkeypatch.setattr(box, "warning", lambda *args: prompts.append(args[1]) or choice)
+
+    def accepted():
+        event = QtGui.QCloseEvent()
+        window.closeEvent(event)
+        return event.isAccepted()
+
+    assert accepted() and not prompts
+    window._set_imported_event_times(Events({"song": [[0.1, 0.3, 0]]}))
+    assert not accepted()
+    assert prompts == ["Unsaved annotations"]
+    choice = box.Save
+    monkeypatch.setattr(window, "save_annotations", lambda: False)
+    assert not accepted()
+    monkeypatch.setattr(window, "save_annotations", lambda: True)
+    assert accepted()
+    choice = box.Discard
+    assert accepted()
+
+
 def test_autosave_settings_follow_startup_and_interval_changes(qtbot, tmp_path, monkeypatch):
     manager = gui_config.GuiConfigManager(home=tmp_path)
     window = PSV(xr.Dataset(), is_das=True, config_manager=manager)
@@ -3088,3 +3126,50 @@ def test_autosave_uses_loaded_csv_and_resets_for_new_media(qtbot, tmp_path):
 
     window._populate(_audio_dataset(), data_source=DataSource("file", str(tmp_path / "new.wav")))
     assert window._autosave_path() is None
+
+
+def test_csv_export_preserves_zero_and_clips_only_times(qtbot, tmp_path, monkeypatch):
+    import pandas as pd
+
+    times = Events({"pulse": [[0.0, 0.0, 1], [0.5, 0.5, 2]], "song": [[0.1, 0.9, 3]]})
+    window = PSV(_audio_dataset(times), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    path = tmp_path / "events.csv"
+    window.export_to_csv(path, preserve_empty=False)
+    assert pd.read_csv(path).start_seconds.to_list() == [0, 0.1, 0.5]
+    window.export_to_csv(path, start_seconds=0.25, end_seconds=0.75, preserve_empty=False)
+    np.testing.assert_allclose(pd.read_csv(path).values[:, 1:].astype(float), [[0, 0.5, 3], [0.25, 0.25, 2]])
+    assert not window._annotations_changed()
+    saved = path.read_bytes()
+    monkeypatch.setattr(pd.DataFrame, "to_csv", lambda *_a, **_kw: pytest.fail("interrupted write"))
+    with pytest.raises(pytest.fail.Exception):
+        window.export_to_csv(path)
+    assert path.read_bytes() == saved
+
+
+def test_spectrogram_click_uses_image_transform_and_releases_old_items(qtbot, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    window = PSV(_audio_dataset(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    view = window.spec_view
+    window.x = np.linspace(60, 68, 12000)
+    spectrum = np.zeros((2, 12000))
+    monkeypatch.setattr(view, "_calc_spec", lambda *_: (spectrum, np.array([0, 50]), window.x))
+    view.update_spec(window.x, np.zeros(len(window.x)))
+    assert view.t_step == 2
+    clicks = []
+    view.callback = lambda seconds, button: clicks.append(seconds)
+    view._click(SimpleNamespace(pos=lambda: QtCore.QPointF(3000, 1), accept=lambda: None, button=lambda: 1))
+    assert clicks == pytest.approx([64.0])
+    view.add_event([64], 0, "red", row_indices=[0])
+    view.clear_annotations()
+    assert view.old_items == []
+    monkeypatch.setattr(view, "update_spec", lambda *_: pytest.fail("recomputed spectrum for an edit"))
+    window._after_event_edit()
+
+
+def test_relabel_keeps_channel_and_batches_keep_row_identity():
+    events = Events({"pulse": [[1.0, 1.0, 2]], "click": []})
+    events.change_name(time=1.0, new_name="click", old_name="pulse")
+    np.testing.assert_array_equal(events["click"], [[1, 1, 2]])
