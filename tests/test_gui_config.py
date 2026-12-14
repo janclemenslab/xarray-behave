@@ -23,6 +23,12 @@ def test_local_config_path_treats_zarr_as_file_like(tmp_path):
     assert gui_config.local_config_path(zarr) == tmp_path / ".das.yaml"
 
 
+@pytest.mark.parametrize("minutes", [True, 0, -1, 1.5, 1441])
+def test_autosave_requires_valid_whole_minutes(minutes):
+    with pytest.raises(gui_config.ConfigError, match="interval_minutes"):
+        gui_config.sanitize_config({"version": 1, "viewer": {"autosave": {"interval_minutes": minutes}}})
+
+
 def test_manager_merges_global_local_and_explicit_configs(tmp_path):
     home = tmp_path / "home"
     source = tmp_path / "data"

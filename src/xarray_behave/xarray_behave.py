@@ -334,6 +334,7 @@ def assemble(
     manual_event_categories: Dict[str, Any] = {nam: cat for nam, cat in zip(event_names, event_categories)}
 
     annotation_load_errors = []
+    annotation_filename = None
     if include_song:
         logger.info("Loading automatic annotations:")
         custom_filepath_annotations = filepath_annotations is not None
@@ -384,6 +385,8 @@ def assemble(
                     )
                 manual_event_seconds.update(manual_event_seconds_loaded)
                 manual_event_categories.update(manual_event_categories_loaded)
+                if Path(manual_annot_loader.path).suffix.lower() == ".csv":
+                    annotation_filename = str(manual_annot_loader.path)
                 logger.info(f"   {manual_annot_loader.path} loaded.")
             except Exception as e:
                 annotation_load_errors.append({"filename": str(manual_annot_loader.path), "error": str(e)})
@@ -707,6 +710,8 @@ def assemble(
         "target_sampling_rate_Hz": target_sampling_rate,
         "ref_time": ref_time,
     }
+    if annotation_filename:
+        dataset.attrs["annotation_filename"] = annotation_filename
     if annotation_load_errors:
         dataset.attrs["annotation_load_errors"] = annotation_load_errors
 

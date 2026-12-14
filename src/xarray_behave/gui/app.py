@@ -7,6 +7,7 @@ import os
 import sys
 import logging
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from functools import partial
 
 import defopt
@@ -830,12 +831,18 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
 
         logger.info(f"   Saving annotations to {savefilename}.")
-        self.export_to_csv(
-            savefilename,
-            preserve_empty=dialog.checked("Preserve empty"),
-            with_channels=dialog.checked("Save channel information"),
-        )
+        try:
+            self.export_to_csv(
+                savefilename,
+                preserve_empty=dialog.checked("Preserve empty"),
+                with_channels=dialog.checked("Save channel information"),
+            )
+        except (OSError, ValueError) as exc:
+            QtWidgets.QMessageBox.critical(self, "Could not save annotations", str(exc))
+            return False
+        self._saved_annotation_paths[self.current_recording_name] = Path(savefilename)
         self._saved_annotations = self._annotation_snapshot()
+        self._last_autosave = self._saved_annotations
         logger.info("Done.")
 
         if dialog.checked("Save definitions to separate file"):
@@ -885,9 +892,17 @@ class MainWindow(QtWidgets.QMainWindow):
                 event_times[name] = event_times.filter_range(name, start_seconds, end_seconds) - start_seconds
 
         df = event_times.to_df(preserve_empty=preserve_empty, with_channels=with_channels)
+        self._write_annotation_csv(savefilename, df)
+
+    @staticmethod
+    def _write_annotation_csv(savefilename, df: pd.DataFrame) -> None:
         df = df.sort_values(by="start_seconds", ascending=True, ignore_index=True)
-        os.makedirs(os.path.dirname(savefilename), exist_ok=True)
-        df.to_csv(savefilename, index=False)
+        path = Path(savefilename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=path.parent) as temp:
+            staged = Path(temp) / path.name
+            df.to_csv(staged, index=False)
+            staged.replace(path)
 
     def _add_das_prediction_rows(self, rows, suffix: str = "", time_offset_seconds: float = 0.0) -> int:
         if rows is None or len(rows) == 0:
@@ -1478,6 +1493,8 @@ class PSV(MainWindow):
             is_das=kwargs.get("is_das", False) or kwargs.get("project_document") is not None,
             project_document=kwargs.get("project_document"),
         )
+        self._autosave_timer = QtCore.QTimer(self)
+        self._autosave_timer.timeout.connect(self._autosave_annotations)
         self._populate(ds, vr=vr, **kwargs)
 
     def _populate(
@@ -1500,6 +1517,7 @@ class PSV(MainWindow):
         bandpass_cutoffs: tuple[float | None, float | None] | None = None,
     ):
         geometry = self.geometry() if hasattr(self, "ds") else None
+        self._autosave_timer.stop()
         if geometry is not None:
             for timer in (self._playback_timer, self._window_audio_timer):
                 timer.deleteLater()
@@ -1534,6 +1552,9 @@ class PSV(MainWindow):
                 QtWidgets.QMessageBox.warning(self, "Band-pass filter disabled", str(exc))
         self.data_source = data_source
         self.current_recording_name = recording_name
+        self._saved_annotation_paths = {}
+        if ds.attrs.get("annotation_filename") and (data_source is None or data_source.type != "zarr"):
+            self._saved_annotation_paths[recording_name] = Path(ds.attrs["annotation_filename"])
         self._audio_source_names = self._discover_audio_source_names()
         self._active_audio_source_name = self._audio_source_names[0] if self._audio_source_names else None
         self._audio_selector_items = []
@@ -1736,6 +1757,8 @@ class PSV(MainWindow):
         self.file_menu.addSeparator()
         self._add_keyed_menuitem(self.file_menu, "Save dataset", self.save_dataset)
         self.file_menu.addSeparator()
+        settings = self.file_menu.addAction("Settings…", self._open_settings)
+        settings.setMenuRole(QtGui.QAction.NoRole)
         self.file_menu.addAction("Save Configuration As...", self.save_gui_config_as)
         self.file_menu.addAction("Exit", self.close)
 
@@ -2298,6 +2321,8 @@ class PSV(MainWindow):
         self.update_xy()
         self.app.processEvents()
         self._set_default_timeline_height()
+        self._last_autosave = self._saved_annotations
+        self._configure_autosave(viewer_config.get("autosave", {}))
         return self
 
     def _load_project_recording(self, ds, recording) -> None:
@@ -2332,6 +2357,7 @@ class PSV(MainWindow):
         self._current_event_name = selected_event_name if selected_event_name in self.event_times.names else None
         self._sync_event_colors_from_presets()
         self._saved_annotations = self._annotation_snapshot()
+        self._last_autosave = self._saved_annotations
 
         self.tmin = 0
         self.fs_song = self._source_sampling_rate(self._active_audio_source_name) or float(
@@ -2420,6 +2446,7 @@ class PSV(MainWindow):
         self._finish_close(event, save_global=save_global)
 
     def _finish_close(self, event, *, save_global: bool) -> None:
+        self._autosave_timer.stop()
         if self._is_playing:
             self._pause_playback()
         self._stop_window_audio_playhead()
@@ -2430,6 +2457,62 @@ class PSV(MainWindow):
 
     def _annotations_changed(self) -> bool:
         return not self._annotation_snapshot().equals(self._saved_annotations)
+
+    def _open_settings(self):
+        dialog = view_dialog.SettingsDialog(self._autosave_settings, self)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return
+            self.config_manager.save_autosave_settings(dialog.enabled.isChecked(), dialog.minutes.value())
+        except (OSError, gui_config.ConfigError) as exc:
+            QtWidgets.QMessageBox.warning(self, "Could not save settings", str(exc))
+            return
+        finally:
+            dialog.deleteLater()
+        for window in self.app.topLevelWidgets():
+            if isinstance(window, PSV) and window.config_manager is self.config_manager:
+                window._configure_autosave(self.config_manager.config["viewer"]["autosave"])
+
+    def _configure_autosave(self, settings):
+        self._autosave_settings = settings
+        self._autosave_timer.stop()
+        self._clear_autosave_error()
+        if settings.get("enabled") and self.ds.data_vars:
+            self._autosave_timer.start(settings.get("interval_minutes", 1) * 60_000)
+
+    def _clear_autosave_error(self):
+        bar = self.findChild(QtWidgets.QStatusBar)
+        if bar is not None and bar.currentMessage().startswith("Autosave failed"):
+            bar.clearMessage()
+            bar.hide()
+
+    def _autosave_path(self) -> Path | None:
+        saved = self._saved_annotation_paths.get(self.current_recording_name)
+        if saved is None or saved.suffix.lower() != ".csv" or not saved.is_file():
+            return None
+        return saved.with_suffix(".autosave.csv")
+
+    def _autosave_annotations(self):
+        if not self._autosave_timer.isActive() or self.app.activeModalWidget() is not None:
+            return
+        path = self._autosave_path()
+        if path is None:
+            self._clear_autosave_error()
+            return
+        snapshot = self._annotation_snapshot()
+        if snapshot.equals(self._last_autosave) or snapshot.equals(self._saved_annotations):
+            self._clear_autosave_error()
+            return
+        try:
+            self._write_annotation_csv(path, snapshot)
+        except (OSError, ValueError) as exc:
+            logger.exception("Could not autosave annotations to %s", path)
+            self.statusBar().show()
+            self.statusBar().showMessage(f"Autosave failed. Will retry. {exc}")
+            return
+        self._last_autosave = snapshot
+        self._clear_autosave_error()
+        logger.info("Autosaved annotations to %s", path)
 
     def _remember_splitter_sizes(self):
         if hasattr(self, "center_splitter"):
@@ -2623,6 +2706,7 @@ class PSV(MainWindow):
         }
         config["window"]["splitter_sizes"] = dict(self._last_panel_sizes)
         config["viewer"] = {
+            "autosave": self._autosave_settings,
             "waveform": {
                 "color": self.slice_view.waveform_color,
                 "y_limits": list(self.slice_view.waveform_y_limits) if self.slice_view.waveform_y_limits is not None else None,

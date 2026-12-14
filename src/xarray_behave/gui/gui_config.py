@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 CONFIG_VERSION = 1
 CONFIG_FILENAME = ".das.yaml"
+MAX_AUTOSAVE_MINUTES = 24 * 60
 
 SOURCE_SPECIFIC_FIELDS = frozenset(
     {
@@ -108,6 +109,7 @@ WINDOW_FIELDS = {
 }
 
 VIEWER_FIELDS = {
+    "autosave": frozenset({"enabled", "interval_minutes"}),
     "waveform": frozenset({"color", "y_limits"}),
     "spectrogram": frozenset({"fmin", "fmax", "levels", "compression", "resolution", "colormap", "denoise", "mel"}),
     "video": frozenset(
@@ -236,6 +238,13 @@ def _validate_values(config: Mapping[str, Any]) -> None:
         _require_types(value, (int, float), f"window.splitter_sizes.{field}")
 
     viewer = config.get("viewer", {})
+    autosave = viewer.get("autosave", {})
+    if "enabled" in autosave:
+        _require_types(autosave["enabled"], bool, "viewer.autosave.enabled")
+    minutes = autosave.get("interval_minutes", 1)
+    if type(minutes) is not int or not 1 <= minutes <= MAX_AUTOSAVE_MINUTES:
+        raise ConfigError(f"viewer.autosave.interval_minutes must be an integer from 1 to {MAX_AUTOSAVE_MINUTES}")
+
     waveform = viewer.get("waveform", {})
     if "color" in waveform:
         _require_types(waveform["color"], str, "viewer.waveform.color")
@@ -447,6 +456,14 @@ class GuiConfigManager:
 
     def save_global(self, data: Mapping[str, Any]) -> Path:
         return write_config(self.global_path, data)
+
+    def save_autosave_settings(self, enabled: bool, interval_minutes: int) -> None:
+        # Opening a recording reloads the config, even in the same window.
+        settings = {"enabled": enabled, "interval_minutes": interval_minutes}
+        config = read_config(self.global_path) if self.global_path.exists() else {"version": CONFIG_VERSION}
+        config.setdefault("viewer", {})["autosave"] = settings
+        self.save_global(config)
+        self.config.setdefault("viewer", {})["autosave"] = settings
 
     def save_as(self, path: str | os.PathLike[str], data: Mapping[str, Any]) -> Path:
         return write_config(path, data)

@@ -2939,3 +2939,152 @@ def test_audio_bandpass_settings_recompute_from_original_samples(tmp_path, qtbot
     buttons = settings.findChild(QtWidgets.QDialogButtonBox)
     next(button for button in buttons.buttons() if button.text() == "Band-pass Filter…").click()
     settings.reject()
+
+
+def test_autosave_settings_follow_startup_and_interval_changes(qtbot, tmp_path, monkeypatch):
+    manager = gui_config.GuiConfigManager(home=tmp_path)
+    window = PSV(xr.Dataset(), is_das=True, config_manager=manager)
+    qtbot.addWidget(window)
+    timer = window._autosave_timer
+    assert not timer.isActive()
+
+    def enable(dialog):
+        assert not dialog.enabled.isChecked()
+        assert not dialog.minutes.isEnabled()
+        assert dialog.minutes.value() == 1
+        dialog.enabled.click()
+        assert dialog.minutes.isEnabled()
+        return QtWidgets.QDialog.Accepted
+
+    monkeypatch.setattr(view_dialog.SettingsDialog, "exec", enable)
+    next(action for action in window.file_menu.actions() if action.text() == "Settings…").trigger()
+    assert not timer.isActive()
+    manager.load_for_source(str(tmp_path / "clip.wav"))
+    window._populate(_audio_dataset(), is_das=True, config_manager=manager)
+    assert timer.isActive() and timer.interval() == 60_000
+
+    def change(dialog):
+        assert dialog.enabled.isChecked()
+        dialog.minutes.setValue(3)
+        return QtWidgets.QDialog.Accepted
+
+    monkeypatch.setattr(view_dialog.SettingsDialog, "exec", change)
+    window._open_settings()
+    assert timer.interval() == 180_000
+    assert window._config_snapshot()["viewer"]["autosave"] == {"enabled": True, "interval_minutes": 3}
+
+    def disable(dialog):
+        dialog.enabled.click()
+        return QtWidgets.QDialog.Accepted
+
+    monkeypatch.setattr(view_dialog.SettingsDialog, "exec", disable)
+    window._open_settings()
+    assert not timer.isActive()
+    assert gui_config.read_config(manager.global_path)["viewer"]["autosave"] == {"enabled": False, "interval_minutes": 3}
+
+
+def test_autosave_recovers_edits_and_retries_without_overwriting_manual_save(qtbot, tmp_path, monkeypatch):
+    manager = gui_config.GuiConfigManager(home=tmp_path)
+    manager.save_autosave_settings(True, 1)
+    ds = _audio_dataset(Events({"song": [], "pulse": []}))
+    ds.attrs["filebase"] = str(tmp_path / "clip")
+    manual = tmp_path / "clip_annotations.csv"
+    ds.attrs["annotation_filename"] = str(manual)
+    manual.write_text("reviewed")
+    recovery = tmp_path / "clip_annotations.autosave.csv"
+    window = PSV(ds, config_manager=manager)
+    qtbot.addWidget(window)
+    tick = window._autosave_timer.timeout.emit
+    tick()
+    assert not recovery.exists()
+    window.event_times.add_time("song", 0.1, 0.3, channel=1)
+    tick()
+    restored = gui_app.dataset_service.load_annotation_file(str(recovery))
+    assert restored["song"].tolist() == [[0.1, 0.3, 1]]
+    assert len(restored["pulse"]) == 0
+    assert window._annotations_changed()
+    with monkeypatch.context() as patch:
+        def fail_write(*args, **kwargs):
+            raise OSError("disk full")
+
+        patch.setattr(window, "_write_annotation_csv", fail_write)
+        tick()
+        assert window.findChild(QtWidgets.QStatusBar) is None
+        window.event_times.add_time("pulse", 0.4, 0.4)
+        tick()
+        assert "disk full" in window.statusBar().currentMessage()
+    tick()
+    assert not window.statusBar().currentMessage()
+    assert gui_app.dataset_service.load_annotation_file(str(recovery))["pulse"].tolist() == [[0.4, 0.4, -1]]
+    assert manual.read_text() == "reviewed"
+
+
+def test_autosave_follows_only_successful_annotation_saves(qtbot, tmp_path, monkeypatch):
+    manager = gui_config.GuiConfigManager(home=tmp_path)
+    manager.save_autosave_settings(True, 1)
+    folder = tmp_path / "dat" / "session"
+    folder.mkdir(parents=True)
+    ds = _audio_dataset(Events({"song": []}))
+    ds.attrs.update(root=str(tmp_path), dat_path="dat", res_path="res", datename="session", recording_prefix="session_2")
+    window = PSV(ds, data_source=DataSource("dir", str(folder)), config_manager=manager)
+    qtbot.addWidget(window)
+    tick = window._autosave_timer.timeout.emit
+    window.event_times.add_time("song", 0.1, 0.2)
+    tick()
+    assert not list(tmp_path.rglob("*.autosave.csv"))
+
+    dialog = gui_app.ChkBxFileDialog
+    target = tmp_path / "reviewed" / "bird.01.csv"
+    monkeypatch.setattr(dialog, "exec_", lambda self: QtWidgets.QDialog.Accepted)
+    monkeypatch.setattr(dialog, "selectedUrls", lambda self: [QtCore.QUrl.fromLocalFile(str(target))])
+    assert window.save_annotations()
+    saved = target.read_bytes()
+    recovery = target.with_suffix(".autosave.csv")
+    tick()
+    assert not recovery.exists()
+
+    window.event_times.add_time("song", 0.4, 0.5)
+    target = tmp_path / "other.csv"
+    with monkeypatch.context() as patch:
+        patch.setattr(dialog, "exec_", lambda self: QtWidgets.QDialog.Rejected)
+        assert not window.save_annotations()
+    with monkeypatch.context() as patch:
+        def fail(*args, **kwargs):
+            raise OSError("disk full")
+
+        patch.setattr(window, "export_to_csv", fail)
+        patch.setattr(QtWidgets.QMessageBox, "critical", lambda *args: None)
+        assert not window.save_annotations()
+    tick()
+    assert recovery.exists() and not target.with_suffix(".autosave.csv").exists()
+    assert not list(folder.glob("*.autosave.csv"))
+    assert (tmp_path / "reviewed" / "bird.01.csv").read_bytes() == saved
+
+    assert window.save_annotations()
+    window.event_times.add_time("song", 0.6, 0.7)
+    tick()
+    assert target.with_suffix(".autosave.csv").exists()
+
+
+def test_autosave_uses_loaded_csv_and_resets_for_new_media(qtbot, tmp_path):
+    ds = _audio_dataset()
+    manual = tmp_path / "res" / "review.csv"
+    manual.parent.mkdir()
+    manual.write_text("name,start_seconds,stop_seconds\n")
+    ds.attrs["annotation_filename"] = str(manual)
+    manager = gui_config.GuiConfigManager(home=tmp_path)
+    manager.save_autosave_settings(True, 1)
+    window = PSV(ds, data_source=DataSource("dir", str(tmp_path / "dat")), config_manager=manager)
+    qtbot.addWidget(window)
+    recovery = manual.with_suffix(".autosave.csv")
+    assert window._autosave_path() == recovery
+    moved = manual.rename(tmp_path / "moved.csv")
+    window._set_imported_event_times(Events({"song": [[0.1, 0.3, 0]]}))
+    window._autosave_timer.timeout.emit()
+    assert not recovery.exists()
+    moved.rename(manual)
+    window._autosave_timer.timeout.emit()
+    assert recovery.exists()
+
+    window._populate(_audio_dataset(), data_source=DataSource("file", str(tmp_path / "new.wav")))
+    assert window._autosave_path() is None

@@ -1,7 +1,7 @@
 import numpy as np
 from qtpy import QtWidgets, QtCore
 
-from . import utils
+from . import gui_config, utils
 
 
 def _spectrogram_level_max(model):
@@ -353,6 +353,37 @@ class SpectrogramResolutionControl(QtWidgets.QWidget):
         elif delta > 0:
             for _ in range(delta):
                 self.model.dec_freq_res(None)
+
+
+class SettingsDialog(QtWidgets.QDialog):
+    def __init__(self, autosave, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        layout = QtWidgets.QVBoxLayout(self)
+        row = QtWidgets.QHBoxLayout()
+        self.enabled = QtWidgets.QCheckBox("Autosave annotations every", self)
+        self.enabled.setChecked(autosave.get("enabled", False))
+        self.minutes = QtWidgets.QSpinBox(self)
+        self.minutes.setRange(1, gui_config.MAX_AUTOSAVE_MINUTES)
+        self.minutes.setSuffix(" min")
+        self.minutes.setValue(autosave.get("interval_minutes", 1))
+        self.minutes.setEnabled(self.enabled.isChecked())
+        self.enabled.toggled.connect(self.minutes.setEnabled)
+        row.addWidget(self.enabled)
+        row.addWidget(self.minutes)
+        row.addStretch()
+        layout.addLayout(row)
+        hint = QtWidgets.QLabel(
+            "Save or open an annotation CSV first. DAS writes a separate\n"
+            ".autosave.csv file beside it while the original exists.\n"
+            "Use Import to recover it and Save to keep your edits.", self
+        )
+        hint.setProperty("role", "muted")
+        layout.addWidget(hint)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
 
 
 class AudioBandpassDialog(QtWidgets.QDialog):

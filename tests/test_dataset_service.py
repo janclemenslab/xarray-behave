@@ -325,6 +325,7 @@ def test_assemble_from_dir_loads_video_only_recording_and_its_annotations(tmp_pa
     assert ds.attrs["datename"] == "session"
     assert ds.attrs["recording_prefix"] == "session_2"
     assert ds.attrs["video_filename"] == str(video)
+    assert ds.attrs["annotation_filename"] == str(results / "session_2_annotations.csv")
     assert ds.sizes["time"] > 0
     assert ds.event_names.values.tolist() == ["right"]
     assert f"Video: {video}" in caplog.text
