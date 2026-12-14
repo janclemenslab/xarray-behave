@@ -1690,8 +1690,6 @@ class PSV(MainWindow):
         self._audio_player = None
         self._array_audio_sink = None
         self._array_audio_stream = None
-        self._array_audio_buffer = None
-        self._array_audio_bytes = None
         self._array_audio_start_sample = None
 
         self.resize(1000, 800)
@@ -2422,8 +2420,9 @@ class PSV(MainWindow):
         self._finish_close(event, save_global=save_global)
 
     def _finish_close(self, event, *, save_global: bool) -> None:
-        if getattr(self, "_array_audio_stream", None) is not None:
+        if self._is_playing:
             self._pause_playback()
+        self._stop_window_audio_playhead()
         super()._finish_close(event, save_global=save_global)
 
     def _annotation_snapshot(self) -> pd.DataFrame:
@@ -3342,18 +3341,9 @@ class PSV(MainWindow):
             self._array_audio_stream = None
         sink = getattr(self, "_array_audio_sink", None)
         if sink is not None:
-            if stream is None:
-                sink.stop()
-            else:
-                sink.reset()
+            sink.reset()
             sink.deleteLater()
-        buffer = getattr(self, "_array_audio_buffer", None)
-        if buffer is not None:
-            buffer.close()
-            buffer.deleteLater()
         self._array_audio_sink = None
-        self._array_audio_buffer = None
-        self._array_audio_bytes = None
         self._array_audio_start_sample = None
 
     def _qt_array_audio_format(self, channel_count: int):
@@ -3380,13 +3370,15 @@ class PSV(MainWindow):
             return False
         self._stop_qt_array_audio()
         try:
-            self._array_audio_bytes = QtCore.QByteArray(audio_pcm(y).tobytes())
-            self._array_audio_buffer = QtCore.QBuffer(self)
-            self._array_audio_buffer.setData(self._array_audio_bytes)
-            self._array_audio_buffer.open(QtCore.QIODevice.OpenModeFlag.ReadOnly)
-            self._array_audio_sink = QAudioSink(audio_format, self)
+            sink = QAudioSink(audio_format, self)
+            self._array_audio_sink = sink
+            # Keep the buffer open for pending reads until Qt destroys the sink.
+            buffer = QtCore.QBuffer(sink)
+            buffer.setData(audio_pcm(y).tobytes())
+            if not buffer.open(QtCore.QIODevice.OpenModeFlag.ReadOnly):
+                raise OSError(buffer.errorString())
             self._array_audio_start_sample = float(window_start)
-            self._array_audio_sink.start(self._array_audio_buffer)
+            sink.start(buffer)
             return True
         except Exception as exc:
             logger.debug("Could not start Qt array audio playback: %s", exc)

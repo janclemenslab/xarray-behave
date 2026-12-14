@@ -1929,6 +1929,39 @@ def test_play_audio_all_channels_uses_qt_window_playhead():
     assert started == [(400, 600, True)]
 
 
+@pytest.mark.parametrize("action", ["stop", "close"])
+def test_window_audio_buffer_survives_pending_reads_until_sink_deletion(tmp_path, qtbot, monkeypatch, action):
+    class Sink(QtCore.QObject):
+        def start(self, buffer):
+            self.buffer = buffer
+            self.stopped = False
+
+        def reset(self):
+            self.stopped = True
+
+    window = PSV(_audio_dataset(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    monkeypatch.setattr(gui_app, "QAudioSink", lambda audio_format, parent: Sink(parent))
+    window._qt_array_audio_format = lambda channels: object()
+    assert window._start_window_audio_playhead(0, 200, all_channels=False)
+    sink = window._array_audio_sink
+    destroyed = []
+    sink.buffer.destroyed.connect(lambda: destroyed.append(True))
+    try:
+        if action == "close":
+            assert window.close()
+        else:
+            window._stop_window_audio_playhead()
+        assert sink.stopped
+        assert not window._window_audio_timer.isActive()
+        # A queued Qt read can still run before deleteLater() takes effect.
+        assert sink.buffer.read(4).size() == 4
+        QtCore.QCoreApplication.sendPostedEvents(sink, QtCore.QEvent.DeferredDelete)
+        assert destroyed == [True]
+    finally:
+        if action != "close":
+            window.close()
+
+
 def test_window_audio_playhead_sweeps_without_advancing_window():
     class Timer:
         def __init__(self):
@@ -1950,7 +1983,7 @@ def test_window_audio_playhead_sweeps_without_advancing_window():
         def processedUSecs(self):
             return self.elapsed
 
-        def stop(self):
+        def reset(self):
             self.stopped = True
 
         def deleteLater(self):
@@ -1979,8 +2012,6 @@ def test_window_audio_playhead_sweeps_without_advancing_window():
     window._window_audio_timer = Timer()
     sink = Sink()
     window._array_audio_sink = sink
-    window._array_audio_buffer = None
-    window._array_audio_bytes = None
     window.x = np.arange(400, 600) / 1_000
     window.vr = None
     window.update_xy = lambda: None
