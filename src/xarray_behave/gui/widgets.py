@@ -1,5 +1,35 @@
+from pathlib import Path
 from typing import Optional, List, Dict
 from qtpy import QtCore, QtWidgets
+
+
+class RecordingDialog(QtWidgets.QFileDialog):
+    """Open one file or folder, keeping double-click for folder navigation."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setOption(QtWidgets.QFileDialog.DontUseNativeDialog)
+        self.setWindowTitle("Open audio file or etho folder")
+        self.setOption(QtWidgets.QFileDialog.HideNameFilterDetails)
+        self.setLabelText(QtWidgets.QFileDialog.FileName, "File or folder:")
+        self.setFileMode(QtWidgets.QFileDialog.ExistingFile)
+        self.setNameFilter("Audio files (*.wav *.aif *.aiff *.mp3 *.flac *.ogg *.m4a *.h5 *.hdf5 *.hdfs *.mat *.npy *.npz *.mmap);;All files (*)")
+
+    @classmethod
+    def choose(cls, parent):
+        dialog = cls(parent)
+        try:
+            if dialog.exec() == QtWidgets.QDialog.Accepted:
+                return dialog.selectedFiles()[0]
+        finally:
+            dialog.deleteLater()
+
+    def accept(self):
+        paths = self.selectedFiles()
+        if paths and Path(paths[0]).is_dir():
+            QtWidgets.QDialog.accept(self)
+        else:
+            super().accept()
 
 
 class ZarrOverwriteWarning(QtWidgets.QMessageBox):

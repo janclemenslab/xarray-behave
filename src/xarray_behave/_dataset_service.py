@@ -77,12 +77,16 @@ def assemble_from_file(filename: str, form_data: dict):
     return ds
 
 
+def etho_daq_prefix(path: Path) -> str | None:
+    if not io.audio.Ethodrome.match(path.name):
+        return None
+    return path.name.rpartition("_")[0] or path.parent.name
+
+
 def etho_recording_prefix(path: Path) -> str | None:
-    if path.name.endswith("_daq.h5"):
-        return path.name.removesuffix("_daq.h5")
     if path.suffix in (".mp4", ".avi"):
         return path.stem
-    return None
+    return etho_daq_prefix(path)
 
 
 def etho_recording_prefixes(dirname: str) -> list[str]:
@@ -115,6 +119,8 @@ def etho_recording_file_defaults(dirname: str, prefix: str, manifest: Optional[s
         paths = _etho_manifest_file_paths(discovered)
 
     daq, video = _etho_media_paths(str(folder / prefix))
+    if prefix == folder.name and not Path(daq).is_file():
+        daq = str(folder / "daq.h5")
     basename = str(folder.parent.parent / "res" / folder.name / prefix)
     annotation = paths.get("annotation_path")
     if not annotation:

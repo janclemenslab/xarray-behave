@@ -523,7 +523,7 @@ QCheckBox::indicator:disabled {{
     background-color: {hover};
     border-color: {line};
 }}
-QTableView#xarrayEventsTable {{
+QTableView#xarrayEventsTable, QFileDialog QTreeView, QFileDialog QListView {{
     background-color: {field};
     alternate-background-color: {alternate};
     border: 1px solid {line};

@@ -279,6 +279,19 @@ def test_assemble_from_dir_uses_manifest_discovery(monkeypatch, tmp_path):
     assert calls["kwargs"]["filepath_annotations"] == "/data/custom/annotations.csv"
 
 
+def test_etho_folder_uses_bare_daq_when_no_prefixed_file_exists(tmp_path):
+    folder = tmp_path / "session"
+    folder.mkdir()
+    bare = folder / "daq.h5"
+    bare.touch()
+    assert dataset_service.etho_recording_prefixes(str(folder)) == ["session"]
+    assert dataset_service.etho_recording_file_defaults(str(folder), "session")["daq_filename"] == str(bare)
+    assert dataset_service.etho_recording_file_defaults(str(folder), "session_2")["daq_filename"] == ""
+    standard = folder / "session_daq.h5"
+    standard.touch()
+    assert dataset_service.etho_recording_file_defaults(str(folder), "session")["daq_filename"] == str(standard)
+
+
 def test_etho_recording_prefixes_discovers_audio_or_camera_video(tmp_path):
     folder = tmp_path / "localhost-20261112_132833"
     folder.mkdir()

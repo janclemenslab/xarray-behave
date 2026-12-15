@@ -42,15 +42,38 @@ def test_num_flies_uses_dimension_size_not_coordinate_values():
     assert _num_flies(xr.Dataset(coords={"time": [0.0]})) == 1
 
 
-def test_das_gui_starts_with_single_file_actions(qtbot):
+def test_das_gui_starts_with_one_open_action(qtbot):
     window = MainWindow(is_das=True)
     qtbot.addWidget(window)
     labels = [action.text() for action in window.file_menu.actions()]
-    assert "Open audio file" in labels
-    assert "Open etho folder" in labels
+    assert [label for label in labels if label.startswith("Open")] == ["Open"]
+    assert window.hb.count() == 1
+    assert window.hb.itemAt(0).widget().text() == "Open"
     assert "Import folder as project" not in labels
     assert "Open project" not in labels
     assert "Export training package..." in [action.text() for action in window.das_menu.actions()]
+
+
+@pytest.mark.parametrize("name", ["session", "clip.wav"])
+def test_open_picker_accepts_a_selected_file_or_folder(qtbot, tmp_path, name):
+    from xarray_behave.gui import app as gui_app
+
+    (tmp_path / "session").mkdir()
+    (tmp_path / "clip.wav").touch()
+    dialog = gui_app.RecordingDialog()
+    qtbot.addWidget(dialog)
+    dialog.setDirectory(str(tmp_path))
+    dialog.setViewMode(gui_app.QtWidgets.QFileDialog.Detail)
+    dialog.show()
+    tree = dialog.findChild(gui_app.QtWidgets.QTreeView)
+    index = tree.model().index(str(tmp_path / name))
+    qtbot.waitUntil(lambda: tree.visualRect(index).isValid())
+    qtbot.mouseClick(tree.viewport(), gui_app.QtCore.Qt.LeftButton, pos=tree.visualRect(index).center())
+    buttons = dialog.findChild(gui_app.QtWidgets.QDialogButtonBox)
+    buttons.button(gui_app.QtWidgets.QDialogButtonBox.Open).click()
+
+    assert dialog.result() == gui_app.QtWidgets.QDialog.Accepted
+    assert dialog.selectedFiles() == [str(tmp_path / name)]
 
 
 def test_das_toolbar_opens_train_and_predict_windows(qtbot, monkeypatch, tmp_path):
@@ -105,10 +128,18 @@ def test_das_empty_startup_opens_annotation_workspace(qtbot, monkeypatch, tmp_pa
     assert not window._viewer_actions["threshold_mode"].isEnabled()
     assert gui_app.QtWidgets.QApplication.activeModalWidget() is None
     actions = {action.text(): action for action in window.file_menu.actions()}
-    for label in ("Open audio file", "Open etho folder"):
-        assert actions[label].isEnabled()
-        actions[label].trigger()
-    assert opened == [("file", {"is_das": True, "window": window}), ("folder", {"is_das": True, "window": window})]
+    assert [label for label in actions if label.startswith("Open")] == ["Open"]
+    assert actions["Open"].isEnabled()
+    assert actions["Open"] in window.annotation_toolbar.actions()
+    for source in (tmp_path / "clip.flac", tmp_path / "audio.h5", tmp_path, tmp_path / "session_daq.h5"):
+        monkeypatch.setattr(gui_app.RecordingDialog, "choose", lambda parent: str(source))
+        actions["Open"].trigger()
+    assert [kind for kind, _ in opened] == ["file", "file", "folder", "folder"]
+    assert all(kw["is_das"] and kw["window"] is window for _, kw in opened)
+    assert opened[0][1]["filename"] == str(tmp_path / "clip.flac")
+    assert opened[1][1]["filename"] == str(tmp_path / "audio.h5")
+    assert opened[2][1]["dirname"] == opened[3][1]["dirname"] == str(tmp_path)
+    assert opened[3][1]["daq_filename"] == str(tmp_path / "session_daq.h5")
 
 
 @pytest.mark.parametrize("source_kind", ["file", "folder", "zarr"])
@@ -131,7 +162,7 @@ def test_empty_workspace_loads_into_same_window(qtbot, monkeypatch, tmp_path, so
     menus = menu_bar.findChildren(gui_app.QtWidgets.QMenu, options=gui_app.QtCore.Qt.FindDirectChildrenOnly)
     menu_labels = [action.text() for action in window.bar.actions()]
     monkeypatch.setattr(gui_app.QtWidgets.QFileDialog, "getOpenFileName", lambda *_, **__: (str(audio), ""))
-    monkeypatch.setattr(gui_app.QtWidgets.QFileDialog, "getExistingDirectory", lambda **_: str(tmp_path))
+    monkeypatch.setattr(gui_app.RecordingDialog, "choose", lambda parent: str(tmp_path if source_kind == "folder" else audio))
     monkeypatch.setattr(gui_app.YamlDialog, "exec_", lambda self: gui_app.QtWidgets.QDialog.Accepted)
 
     class VideoReader:
@@ -155,7 +186,7 @@ def test_empty_workspace_loads_into_same_window(qtbot, monkeypatch, tmp_path, so
         monkeypatch.setattr(gui_app.dataset_service, "load_from_zarr", lambda *_, **__: ds)
         monkeypatch.setattr(gui_app.modern_video, "PyAVVideoReader", lambda _: VideoReader())
     monkeypatch.setattr(gui_app, "PSV", lambda *_, **__: pytest.fail("Opening data must reuse the empty window"))
-    label = {"file": "Open audio file", "folder": "Open etho folder", "zarr": "Load dataset"}[source_kind]
+    label = "Load dataset" if source_kind == "zarr" else "Open"
     next(action for action in window.file_menu.actions() if action.text() == label).trigger()
 
     assert window.isVisible() and window.tmax == 8_000
@@ -197,9 +228,9 @@ def test_cancel_loading_keeps_empty_workspace(qtbot, monkeypatch, tmp_path, sour
         stream.writeframes(np.zeros(8_000, dtype="<i2").tobytes())
     path = "" if cancel_picker else str(tmp_path if source_kind == "folder" else audio)
     monkeypatch.setattr(gui_app.QtWidgets.QFileDialog, "getOpenFileName", lambda *_, **__: (path, ""))
-    monkeypatch.setattr(gui_app.QtWidgets.QFileDialog, "getExistingDirectory", lambda **_: path)
+    monkeypatch.setattr(gui_app.RecordingDialog, "choose", lambda parent: path)
     monkeypatch.setattr(gui_app.YamlDialog, "exec_", lambda self: gui_app.QtWidgets.QDialog.Rejected)
-    label = {"file": "Open audio file", "folder": "Open etho folder", "zarr": "Load dataset"}[source_kind]
+    label = "Load dataset" if source_kind == "zarr" else "Open"
 
     next(action for action in window.file_menu.actions() if action.text() == label).trigger()
 

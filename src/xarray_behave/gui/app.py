@@ -32,7 +32,7 @@ from .formbuilder import YamlDialog
 from .media_dialog import MediaFilesDialog
 from .annotation_import import add_annotation_import_button, finish_annotation_import, open_annotation_import
 from .audio_playback import ArrayAudioStream, audio_pcm, prepare_audio_page, visible_audio_range
-from .widgets import ChkBxFileDialog, ZarrOverwriteWarning, NoEventsRegisteredWarning
+from .widgets import ChkBxFileDialog, RecordingDialog, ZarrOverwriteWarning, NoEventsRegisteredWarning
 from . import utils, views, view_dialog, event_widgets, gui_config, modern_video, project as project_model
 from .style_profile import TEXT_MUTED, TIMELINE_BACKGROUND, WINDOW_STYLESHEET, compact_stylesheet
 
@@ -78,11 +78,13 @@ def _apply_dialog_config(form, manager: gui_config.GuiConfigManager, kind: str) 
         form["spec_type"] = "Mel" if mel else "Linear"
 
 
-def _etho_recording_picker(dialog, dirname, prefixes, manifest):
+def _etho_recording_picker(dialog, dirname, prefixes, manifest, selected=None):
     folder = Path(dirname).resolve()
     picker = QtWidgets.QComboBox(dialog)
     picker.setObjectName("recording_prefix")
     picker.addItems(prefixes)
+    if selected:
+        picker.setCurrentText(selected)
     dialog.form.form_layout.insertRow(0, "Recording:", picker)
     fields = dialog.form.fields
     media_fields = (fields["daq_filename"], fields["video_filename"])
@@ -318,8 +320,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.file_menu = self.bar.addMenu("File")
         if self.is_das:
-            self._add_keyed_menuitem(self.file_menu, "Open audio file", partial(self.from_file, is_das=True))
-            self._add_keyed_menuitem(self.file_menu, "Open etho folder", partial(self.from_dir, is_das=True))
+            self._add_keyed_menuitem(self.file_menu, "Open", self.open_recording, QtGui.QKeySequence.Open)
         else:
             self._add_keyed_menuitem(self.file_menu, "New from media files", media_callback)
             self._add_keyed_menuitem(self.file_menu, "New from file", self.from_file)
@@ -340,8 +341,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.project_panel = self._make_project_panel()
             self.hb.addWidget(self.project_panel, 1)
         elif self.is_das:
-            self.hb.addWidget(self.add_button("Open audio file", partial(self.from_file, is_das=True)))
-            self.hb.addWidget(self.add_button("Open etho folder", partial(self.from_dir, is_das=True)))
+            self.hb.addWidget(self.add_button("Open", self.open_recording))
         else:
             self.hb.addWidget(self.add_button("Create dataset from media files", media_callback))
             self.hb.addWidget(self.add_button("Load audio from file", self.from_file))
@@ -1156,6 +1156,29 @@ class MainWindow(QtWidgets.QMainWindow):
             config_manager=config_manager,
         )
 
+    def open_recording(self, qt_keycode=None, *, window=None):
+        source = RecordingDialog.choose(self)
+        if source:
+            return self.from_recording(source, is_das=True, window=window)
+
+    @classmethod
+    def from_recording(cls, source, *, box_size=None, pixel_size_mm=None, manifest=None, **kwargs):
+        path = Path(source).absolute()
+        if path.is_dir():
+            folder, daq = path, None
+        elif dataset_service.etho_daq_prefix(path) is not None:
+            folder, daq = path.parent, str(path)
+        else:
+            return cls.from_file(filename=str(source), **kwargs)
+        return cls.from_dir(
+            dirname=str(folder),
+            daq_filename=daq,
+            box_size=box_size,
+            pixel_size_mm=pixel_size_mm,
+            manifest=manifest,
+            **kwargs,
+        )
+
     @classmethod
     def from_file(
         cls,
@@ -1306,6 +1329,7 @@ class MainWindow(QtWidgets.QMainWindow):
         skip_dialog: bool = False,
         is_das: bool = False,
         window=None,
+        daq_filename: Optional[str] = None,
     ):
         if not dirname:
             dirname = QtWidgets.QFileDialog.getExistingDirectory(parent=None, caption="Select data directory")
@@ -1319,7 +1343,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
             _apply_dialog_config(dialog.form, config_manager, "from_dir")
             prefixes = dataset_service.etho_recording_prefixes(dirname)
-            picker, default_paths = _etho_recording_picker(dialog, dirname, prefixes, manifest) if prefixes else (None, {})
+            selected = dataset_service.etho_daq_prefix(Path(daq_filename)) if daq_filename else None
+            if selected and selected not in prefixes:
+                prefixes.append(selected)
+            picker, default_paths = _etho_recording_picker(dialog, dirname, prefixes, manifest, selected) if prefixes else (None, {})
+            if daq_filename:
+                dialog.form["daq_filename"] = daq_filename
 
             # initialize form data with cli args
             if pixel_size_mm is not None:
@@ -1348,9 +1377,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 form_data = dialog.form.get_form_data()
                 if picker is not None:
                     form_data["recording_prefix"] = picker.currentText()
-                    # Keep inferred paths as defaults so automatic and manual annotations can both load.
-                    for key, filename in default_paths.items():
-                        if form_data[key] == filename:
+                    # Keep the exact DAQ path, but let assembly discover matching video and annotations.
+                    for key in ("video_filename", "annotation_path"):
+                        if form_data[key] == default_paths[key]:
                             form_data[key] = ""
                 config_manager.remember_dialog("from_dir", form_data)
                 logger.info("Assembling xarray-behave dataset for %s in %s.", form_data.get("recording_prefix", Path(dirname).name), dirname)
@@ -1741,9 +1770,8 @@ class PSV(MainWindow):
         elif self.is_das:
             load_window = self if not self.ds.data_vars else None
             self._viewer_actions["open_audio_annotations"] = self._add_keyed_menuitem(
-                self.file_menu, "Open audio file", partial(self.from_file, is_das=True, window=load_window)
+                self.file_menu, "Open", partial(self.open_recording, window=load_window), QtGui.QKeySequence.Open
             )
-            self._add_keyed_menuitem(self.file_menu, "Open etho folder", partial(self.from_dir, is_das=True, window=load_window))
         else:
             self._add_keyed_menuitem(self.file_menu, "New from media files", self.from_media)
             self._viewer_actions["open_audio_annotations"] = self._add_keyed_menuitem(
@@ -2575,7 +2603,7 @@ class PSV(MainWindow):
         toolbar.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon if self._compact_style else QtCore.Qt.ToolButtonIconOnly)
 
         specs = [
-            ("open_audio_annotations", "Open", "Open audio/annotations"),
+            ("open_audio_annotations", "Open", "Open audio file or etho folder" if self.is_das else "Open audio/annotations"),
             ("import_annotations", "Import", "Import annotations"),
             ("save_annotations", "Save", "Save project" if self.project is not None and self.project.is_saved else "Save annotations"),
             ("das_train", "Train", "Train a DAS model"),
@@ -5446,23 +5474,6 @@ def main(
         mainwin.show()
     elif not is_das and source.lower().endswith(project_model.PROJECT_SUFFIX):
         mainwin = MainWindow.open_project(filename=source)
-    elif (
-        source.lower().endswith(".wav")
-        or source.lower().endswith(".npz")
-        or source.lower().endswith(".h5")
-        or source.lower().endswith(".mmap")
-        or source.endswith(".hdf5")
-        or source.lower().endswith(".mat")
-    ):
-        mainwin = MainWindow.from_file(
-            filename=source,
-            events_string=events_string,
-            target_samplingrate=target_samplingrate,
-            spec_freq_min=spec_freq_min,
-            spec_freq_max=spec_freq_max,
-            skip_dialog=skip_dialog,
-            is_das=is_das,
-        )
     elif source.endswith(".zarr"):
         mainwin = MainWindow.from_zarr(
             filename=source,
@@ -5472,9 +5483,9 @@ def main(
             skip_dialog=skip_dialog,
             is_das=is_das,
         )
-    elif os.path.isdir(source):
-        mainwin = MainWindow.from_dir(
-            dirname=source,
+    else:
+        mainwin = MainWindow.from_recording(
+            source,
             events_string=events_string,
             target_samplingrate=target_samplingrate,
             box_size=box_size,
@@ -5529,7 +5540,7 @@ def main_das(
             Optional - will open an empty GUI if omitted.
             Source can be the path to:
             - an audio file,
-            - a folder containing wav files,
+            - an ethodrome DAQ file (`*_daq.h5` or `daq.h5`),
             - a numpy file (npy or npz),
             - an h5 file
             - an xarray-behave dataset constructed from an ethodrome data folder saved as a zarr file,

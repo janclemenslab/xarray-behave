@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
 import xarray as xr
@@ -189,6 +190,41 @@ def test_from_dir_cli_spec_bounds_enable_bandpass_when_skipping_dialog(monkeypat
     assert captured["psv"].kwargs["fmin"] == 50
     assert captured["psv"].kwargs["fmax"] == 1000
     assert captured["psv"].kwargs["bandpass_cutoffs"] == (50, 1000)
+
+
+@pytest.mark.parametrize("filename, prefix", [
+    ("session_2_daq.h5", "session_2"),
+    ("daq.h5", "session"),
+    ("other_daq.h5", "other"),
+])
+def test_open_daq_selects_its_recording_and_annotations(qtbot, tmp_path, monkeypatch, filename, prefix):
+    folder = tmp_path / "dat" / "session"
+    results = tmp_path / "res" / "session"
+    folder.mkdir(parents=True)
+    results.mkdir(parents=True)
+    (folder / "session_daq.h5").touch()
+    selected = folder / filename
+    with h5py.File(selected, "w") as file:
+        file["samples"] = np.ones((10000, 1))
+        file.attrs["rate"] = 10000
+    annotations = results / f"{prefix}_annotations.csv"
+    annotations.write_text("name,start_seconds,stop_seconds\nright,0.1,0.2\n")
+
+    def check_dialog(dialog):
+        picker = dialog.findChild(gui_app.QtWidgets.QComboBox, "recording_prefix")
+        assert picker.currentText() == prefix
+        assert dialog.form["daq_filename"] == str(selected)
+        assert dialog.form["annotation_path"] == str(annotations)
+        return gui_app.QtWidgets.QDialog.Accepted
+
+    monkeypatch.setattr(gui_app, "_get_config_manager", lambda: gui_config.GuiConfigManager(home=tmp_path / "home"))
+    monkeypatch.setattr(gui_app.YamlDialog, "exec_", check_dialog)
+    monkeypatch.setattr(gui_app, "PSV", lambda ds, **kwargs: ds)
+    ds = gui_app.MainWindow.from_recording(str(selected), is_das=True)
+    assert ds.attrs["datename"] == "session"
+    assert ds.attrs["recording_prefix"] == prefix
+    assert ds.song_raw.shape == (10000, 1)
+    assert ds.event_names.values.tolist() == ["right"]
 
 
 def test_from_dir_selects_recording_by_daq_or_video(qtbot, tmp_path, monkeypatch):

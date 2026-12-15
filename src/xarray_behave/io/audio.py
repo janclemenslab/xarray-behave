@@ -107,6 +107,13 @@ class Ethodrome(io.BaseProvider):
     NAME = "ethodrome h5"
     SUFFIXES = ["_daq.h5"]
 
+    @classmethod
+    def match(cls, filename):
+        if not isinstance(filename, str):
+            return False
+        name = os.path.basename(filename).lower()
+        return name == "daq.h5" or super().match(name)
+
     def load(
         self,
         filename: Optional[str],
