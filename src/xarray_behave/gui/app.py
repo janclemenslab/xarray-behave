@@ -1477,14 +1477,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 retval = ZarrOverwriteWarning().exec_()
 
             if retval == QtWidgets.QMessageBox.Ignore:
-                self.ds = dataset_service.prepare_for_save(
+                # The open dataset owns the temporary files used by lazy arrays.
+                export_ds = dataset_service.prepare_for_save(
                     self.ds,
                     self.event_times,
                     original_spatial_units=getattr(self, "original_spatial_units", None),
                 )
 
                 logger.info(f"   Saving dataset to {savefilename}.")
-                xb.save(savefilename, self.ds)
+                xb.save(savefilename, export_ds)
                 logger.info("Done.")
             else:
                 logger.info("Saving aborted.")
@@ -2433,6 +2434,8 @@ class PSV(MainWindow):
             self._pause_playback()
         self._stop_window_audio_playhead()
         super()._finish_close(event, save_global=save_global)
+        if self.data_source is not None and self.data_source.type == "zarr":
+            self.ds.close()
 
     def _annotation_snapshot(self) -> pd.DataFrame:
         return self.event_times.to_df(preserve_empty=True, with_channels=True).copy(deep=True)

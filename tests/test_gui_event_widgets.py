@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import weakref
 
 import numpy as np
@@ -67,6 +68,34 @@ def _audio_dataset(event_times=None):
     if event_times is not None:
         ds.attrs["event_times"] = event_times
     return ds
+
+
+def test_gui_zarr_save_keeps_lazy_audio_until_close(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    path = tmp_path / "recording.zarr"
+    ds = _audio_dataset()
+    samples = np.arange(ds.song_raw.size, dtype=float).reshape(ds.song_raw.shape)
+    ds.song_raw.data = samples
+    xarray_behave.save(path, ds)
+    window = PSV(
+        gui_app.dataset_service.load_from_zarr(str(path), {"lazy": True}),
+        data_source=DataSource("zarr", str(path)),
+        config_manager=gui_config.GuiConfigManager(home=tmp_path),
+    )
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", lambda *a, **kw: (str(path), ""))
+    monkeypatch.setattr(gui_app.ZarrOverwriteWarning, "exec_", lambda self: QtWidgets.QMessageBox.Ignore)
+    try:
+        window.event_times.add_time("pulse", 0.25, 0.25)
+        window.save_dataset()
+        assert window.ds.song_raw.chunks is not None
+        np.testing.assert_array_equal(window.ds.song_raw.values, samples)
+        with xarray_behave.load(path) as saved:
+            np.testing.assert_array_equal(saved.song_raw.values, samples)
+            assert saved.event_names.values.tolist() == ["pulse"]
+        assert list(tmp_path.glob("xb-load-*"))
+    finally:
+        window.close()
+    assert not list(tmp_path.glob("xb-load-*"))
 
 
 def _v2_audio_dataset():

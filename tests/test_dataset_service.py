@@ -508,6 +508,17 @@ def test_prepare_for_save_can_update_traces_when_requested(monkeypatch):
     np.testing.assert_allclose(result.event_times.values[:, :2], [[0.0, 0.0]])
 
 
+def test_prepare_for_save_converts_only_exported_positions():
+    ds = xr.Dataset({"body_positions": ("time", [10.0, 20.0])})
+    ds.body_positions.attrs.update(spatial_units="pixels", pixel_size_mm=0.1)
+    exported = dataset_service.prepare_for_save(ds, annot.Events({"pulse": [[0.1, 0.1]]}), original_spatial_units="mm")
+
+    np.testing.assert_allclose(exported.body_positions, [1.0, 2.0])
+    assert exported.body_positions.attrs["spatial_units"] == "mm"
+    np.testing.assert_allclose(ds.body_positions, [10.0, 20.0])
+    assert ds.body_positions.attrs["spatial_units"] == "pixels"
+
+
 def test_prepare_for_save_adds_event_table_to_new_dataset():
     result = dataset_service.prepare_for_save(
         xr.Dataset({"audio": xr.DataArray(np.zeros((2, 1)), dims=["audio_time", "audio_channels"])}),

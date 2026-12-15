@@ -324,12 +324,9 @@ def merge_event_times(existing, imported):
 
 
 def ensure_event_categories(ds):
-    if "song_events" in ds and "event_categories" not in ds:
-        event_categories = ["event" for _evt in ds.event_types.values]
-        ds = ds.assign_coords({"event_categories": (("event_types"), event_categories)})
-    elif "song_events" in ds and "event_categories" in ds:
-        event_categories = ["event" for _evt in ds.event_types.values]
-        ds = ds.assign_coords({"event_categories": (("event_types"), event_categories)})
+    if "song_events" in ds:
+        # assign_coords would drop the close callback that owns the unpacked Zarr store.
+        ds.coords["event_categories"] = ("event_types", ["event"] * ds.sizes["event_types"])
     return ds
 
 
@@ -361,6 +358,11 @@ def prepare_for_save(ds, event_times, original_spatial_units=None, generate_even
 
     if original_spatial_units is not None:
         logger.info(f"Converting spatial units back to {original_spatial_units} if required.")
+        # Unit conversion is in-place. Keep the viewer's positions in pixels.
+        ds = ds.copy(deep=False)
+        for name in ("body_positions", "pose_positions", "pose_positions_allo"):
+            if name in ds and ds[name].attrs["spatial_units"] != original_spatial_units:
+                ds[name] = ds[name].copy(deep=True)
         ds = xb.convert_spatial_units(ds, to_units=original_spatial_units)
 
     event_times = annot.Events(event_times)
