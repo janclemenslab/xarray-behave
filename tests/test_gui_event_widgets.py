@@ -3104,6 +3104,13 @@ def test_autosave_follows_only_successful_annotation_saves(qtbot, tmp_path, monk
     target = tmp_path / "reviewed" / "bird.01.csv"
     monkeypatch.setattr(dialog, "exec_", lambda self: QtWidgets.QDialog.Accepted)
     monkeypatch.setattr(dialog, "selectedUrls", lambda self: [QtCore.QUrl.fromLocalFile(str(target))])
+
+    # Saving on a share can allow files but deny temporary subdirectories.
+    def deny_subfolder(*args, **kwargs):
+        raise PermissionError("Cannot create subfolders")
+
+    monkeypatch.setattr(tempfile, "mkdtemp", deny_subfolder)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "critical", lambda *args: pytest.fail(args[-1]))
     assert window.save_annotations()
     saved = target.read_bytes()
     recovery = target.with_suffix(".autosave.csv")
@@ -3122,6 +3129,8 @@ def test_autosave_follows_only_successful_annotation_saves(qtbot, tmp_path, monk
         patch.setattr(window, "export_to_csv", fail)
         patch.setattr(QtWidgets.QMessageBox, "critical", lambda *args: None)
         assert not window.save_annotations()
+    assert window._annotations_changed()
+    assert not target.exists()
     tick()
     assert recovery.exists() and not target.with_suffix(".autosave.csv").exists()
     assert not list(folder.glob("*.autosave.csv"))
@@ -3170,10 +3179,23 @@ def test_csv_export_preserves_zero_and_clips_only_times(qtbot, tmp_path, monkeyp
     np.testing.assert_allclose(pd.read_csv(path).values[:, 1:].astype(float), [[0, 0.5, 3], [0.25, 0.25, 2]])
     assert not window._annotations_changed()
     saved = path.read_bytes()
+    before = set(tmp_path.iterdir())
+
+    def deny_replace(*args):
+        raise PermissionError("CSV locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "replace", deny_replace)
+        with pytest.raises(PermissionError, match="CSV locked"):
+            window.export_to_csv(path)
+    assert path.read_bytes() == saved
+    assert set(tmp_path.iterdir()) == before
+
     monkeypatch.setattr(pd.DataFrame, "to_csv", lambda *_a, **_kw: pytest.fail("interrupted write"))
     with pytest.raises(pytest.fail.Exception):
         window.export_to_csv(path)
     assert path.read_bytes() == saved
+    assert set(tmp_path.iterdir()) == before
 
 
 def test_spectrogram_click_uses_image_transform_and_releases_old_items(qtbot, tmp_path, monkeypatch):

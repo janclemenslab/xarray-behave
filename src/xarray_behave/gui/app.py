@@ -7,7 +7,7 @@ import os
 import sys
 import logging
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from uuid import uuid4
 from functools import partial
 
 import defopt
@@ -910,10 +910,16 @@ class MainWindow(QtWidgets.QMainWindow):
         df = df.sort_values(by="start_seconds", ascending=True, ignore_index=True)
         path = Path(savefilename)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=path.parent) as temp:
-            staged = Path(temp) / path.name
-            df.to_csv(staged, index=False)
+        # Some network shares allow files but deny writes inside temporary directories.
+        staged = path.with_name(f".das-{uuid4().hex}.tmp")
+        stream = staged.open("xb")
+        try:
+            with stream:
+                df.to_csv(stream, index=False)
             staged.replace(path)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
 
     def _add_das_prediction_rows(self, rows, suffix: str = "", time_offset_seconds: float = 0.0) -> int:
         if rows is None or len(rows) == 0:
