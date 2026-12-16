@@ -524,12 +524,19 @@ QCheckBox::indicator:disabled {{
     background-color: {hover};
     border-color: {line};
 }}
-QTableView#xarrayEventsTable, QFileDialog QTreeView, QFileDialog QListView {{
+QTableView#xarrayEventsTable, QDialog#annotationImportDialog QTableWidget, QFileDialog QTreeView, QFileDialog QListView {{
     background-color: {field};
     alternate-background-color: {alternate};
     border: 1px solid {line};
     selection-background-color: {selection};
     selection-color: {ink};
+}}
+QDialog#annotationImportDialog QTableWidget {{
+    gridline-color: {line};
+}}
+QDialog#annotationImportDialog QTableWidget QTableCornerButton::section {{
+    background-color: {sidebar};
+    border: 0;
 }}
 QTableView#xarrayEventsTable::item {{
     padding: 1px 5px;

@@ -1,12 +1,14 @@
 """Preview and map columns in text annotation tables."""
 
 import logging
+import os
 from pathlib import Path
 
 import pandas as pd
 from qtpy import QtWidgets
 
 from .. import _dataset_service as dataset_service
+from .style_profile import WINDOW_STYLESHEET, compact_stylesheet
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +16,9 @@ logger = logging.getLogger(__name__)
 class AnnotationImportDialog(QtWidgets.QDialog):
     def __init__(self, filename, sampling_rate, parent=None):
         super().__init__(parent)
+        # Loading a recording can open this wizard before the viewer exists.
+        self.setObjectName("annotationImportDialog")
+        self.setStyleSheet(compact_stylesheet() if os.environ.get("XB_COMPACT_UI", "1") == "1" else WINDOW_STYLESHEET)
         self.setWindowTitle("Import annotations")
         self.resize(800, 480)
         self.sampling_rate = sampling_rate

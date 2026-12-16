@@ -10,7 +10,26 @@ from xarray_behave.annot import Events
 from xarray_behave.gui import app as gui_app
 from xarray_behave.gui.annotation_import import AnnotationImportDialog
 from xarray_behave.gui.annotation_import import add_annotation_import_button, finish_annotation_import
+from xarray_behave.gui.style_profile import SURFACE_ALT, TEXT_PRIMARY, compact_stylesheet
 from test_gui_event_widgets import _audio_dataset
+
+
+@pytest.mark.parametrize("from_viewer", [True, False])
+def test_import_preview_uses_dark_table_colors(qtbot, tmp_path, monkeypatch, from_viewer):
+    monkeypatch.setenv("XB_COMPACT_UI", "1")
+    filename = tmp_path / "labels.csv"
+    filename.write_text("name,start_seconds,stop_seconds\npulse,1,2\n", encoding="utf-8")
+    parent = QtWidgets.QMainWindow() if from_viewer else QtWidgets.QDialog()
+    qtbot.addWidget(parent)
+    if from_viewer:
+        parent.setStyleSheet(compact_stylesheet())
+    dialog = AnnotationImportDialog(filename, 1000, parent)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    viewport = dialog.preview.viewport()
+    image = viewport.grab().toImage()
+    assert image.pixelColor(image.width() - 5, image.height() - 5).name() == SURFACE_ALT
+    assert viewport.palette().text().color().name() == TEXT_PRIMARY
 
 
 def test_preview_and_custom_column_mapping_import_all_rows(qtbot, tmp_path):
