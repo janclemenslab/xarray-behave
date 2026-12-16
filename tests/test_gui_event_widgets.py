@@ -536,6 +536,198 @@ def test_psv_annotation_toolbar_includes_movie_action_when_video_is_loaded():
     window.close()
 
 
+class SequenceReader:
+    frame_rate = 100
+    frame_width = 180
+    frame_height = 100
+
+    def __init__(self):
+        self.reads = []
+
+    def __getitem__(self, index):
+        self.reads.append(index)
+        return np.full((100, 180, 3), index % 256, dtype=np.uint8)
+
+
+def test_frame_sequence_tracks_visible_audio_and_reuses_bins(qtbot, tmp_path):
+    ds = _audio_dataset().assign_coords(time=np.arange(100) / 100, nearest_frame=("time", np.arange(100) + 35))
+    reader = SequenceReader()
+    window = PSV(ds, vr=reader, config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    strip = window.sequence_view
+    assert not strip.isVisible()
+    reader.reads.clear()
+    action = window._viewer_actions["show_sequence"]
+    action.trigger()
+    assert strip.isVisible() and not window.movie_view.isVisible()
+    assert strip.active == 0 and strip.keys[0].index == 35
+    assert len(reader.reads) == 9
+    window.t0 = 500
+    assert strip.active == 4 and strip.keys[4].index == window.framenumber == 85
+    window.span = 400
+    np.testing.assert_allclose(strip.times[[0, -1]], [0.3 + 0.399 / 18, 0.699 - 0.399 / 18])
+    window.t0 = 999
+    assert strip.active == 8 and strip.times[-1] == window.x[-1]
+    assert strip.times[0] > window.x[0]
+    window._set_playback_window(600)
+    window._set_playhead_sample(720, refresh=True, preserve_playback_window=True)
+    before = strip.times.copy()
+    reader.reads.clear()
+    window._set_playhead_sample(730, refresh=False, preserve_playback_window=True)
+    assert reader.reads == [108]
+    assert strip.active == 2 and strip.times[2] == 0.73
+    np.testing.assert_array_equal(np.delete(strip.times, 2), np.delete(before, 2))
+    area = strip.contentsRect()
+    pos = QtCore.QPoint(area.x() + area.width() // 18, area.center().y())
+    qtbot.mouseClick(strip, QtCore.Qt.LeftButton, pos=pos)
+    assert window._sample_seconds(window.t0) == pytest.approx(0.62)
+    assert window.time0 == 420
+    action.trigger()
+    assert window.movie_view.isVisible() and not strip.isVisible()
+
+
+def _move_over_video(target, pos, *, buttons=QtCore.Qt.NoButton, modifiers=QtCore.Qt.NoModifier):
+    move = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos, target.mapToGlobal(pos), QtCore.Qt.NoButton, buttons, modifiers)
+    QtWidgets.QApplication.sendEvent(target, move)
+
+
+@pytest.mark.parametrize("sequence", [False, True])
+def test_video_scrubs_horizontally_and_centers_only_on_click(qtbot, tmp_path, sequence):
+    ds = _audio_dataset(Events({"pulse": np.zeros((0, 3))}))
+    window = PSV(ds, vr=SequenceReader(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    window.span = 400
+    window.t0 = 500
+    movie = window.movie_view
+    if sequence:
+        window._viewer_actions["show_sequence"].trigger()
+        target = window.sequence_view
+        area = target.contentsRect()
+    else:
+        target = movie.viewport()
+        area = movie.viewportTransform().mapRect(movie.pixmapItem.sceneBoundingRect()).toRect()
+    original = window.x
+    assert target.hasMouseTracking()
+    for fraction in (0, 1, 0.74, 0.70):
+        pos = QtCore.QPoint(area.left() + round(fraction * (area.width() - 1)), area.center().y())
+        _move_over_video(target, pos)
+        assert window.t0 == pytest.approx(300 + 399 * fraction, abs=399 / (area.width() - 1))
+        assert window.x is original
+        if sequence:
+            assert target.keys[target.active].index == window.framenumber
+        else:
+            assert movie.displayed_frame == window.framenumber
+        assert window.spec_view.pos_line.value() == pytest.approx(window.t0 / 1000)
+    assert len(window.event_times["pulse"]) == 0
+    assert window.framenumber == 58
+    qtbot.mouseClick(target, QtCore.Qt.LeftButton, QtCore.Qt.ShiftModifier, pos=pos)
+    np.testing.assert_allclose(window.event_times["pulse"], [[0.58, 0.58, 0]])
+    assert _table_row_count(window.events_table) == 1
+    assert window.x is original
+    window._scrub_video(0.58)
+    qtbot.mouseClick(target, QtCore.Qt.LeftButton, pos=pos)
+    assert window.t0 == pytest.approx(580)
+    assert window.time0 == 380
+    if sequence:
+        assert target.active == 4
+    _move_over_video(target, pos + QtCore.QPoint(0, 5))
+    assert window.t0 == pytest.approx(580)
+    assert len(window.event_times["pulse"]) == 1
+
+
+def test_movie_scrubbing_ignores_margins_and_tracking_edits(qtbot, tmp_path):
+    window = PSV(_audio_dataset(), vr=SequenceReader(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    window.t0 = 300
+    target = window.movie_view.viewport()
+    center = target.rect().center()
+    _move_over_video(target, QtCore.QPoint(0, center.y()))
+    _move_over_video(target, center, modifiers=QtCore.Qt.ControlModifier)
+    _move_over_video(target, center, buttons=QtCore.Qt.LeftButton)
+    window.move_poses = True
+    _move_over_video(target, center)
+    assert window.t0 == 300
+    window.move_poses = False
+    _move_over_video(target, center, modifiers=QtCore.Qt.ShiftModifier)
+    assert window.movie_view.displayed_frame == 50
+
+
+def test_video_shift_click_uses_displayed_camera_time_and_active_channel(qtbot, tmp_path):
+    ds = _audio_dataset(Events({"pulse": np.zeros((0, 3))}))
+    ds["camera_video_path"] = xr.DataArray("/tmp/camera.mp4")
+    ds["camera_frame_time"] = ("camera_frame", [0.0, 0.13, 0.3825, 0.5012, 0.88])
+    window = PSV(ds, vr=SequenceReader(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    window.cb2.setCurrentIndex(1)
+    window.t0 = 521
+    movie = window.movie_view
+    assert movie.displayed_frame == 3
+    qtbot.mouseClick(movie.viewport(), QtCore.Qt.LeftButton, QtCore.Qt.ShiftModifier, pos=movie.viewport().rect().center())
+    np.testing.assert_allclose(window.event_times["pulse"], [[0.5012, 0.5012, 1]])
+    window._viewer_actions["show_sequence"].trigger()
+    strip = window.sequence_view
+    area = strip.contentsRect()
+    pos = QtCore.QPoint(area.left() + area.width() // 3 - 1, area.center().y())
+    assert strip.keys[2].index == 2
+    assert strip.times[2] == 0.3825
+    qtbot.mouseClick(strip, QtCore.Qt.LeftButton, QtCore.Qt.ShiftModifier, pos=pos)
+    np.testing.assert_allclose(window.event_times["pulse"], [[0.5012, 0.5012, 1], [0.3825, 0.3825, 1]])
+    window._set_preset_editability("pulse", False)
+    qtbot.mouseClick(strip, QtCore.Qt.LeftButton, QtCore.Qt.ShiftModifier, pos=pos)
+    assert len(window.event_times["pulse"]) == 2
+
+
+def test_frame_sequence_previews_interval_and_ignores_empty_tiles(qtbot, tmp_path):
+    ds = _audio_dataset(Events({"bout": np.array([[0.1, 0.2, 0]])}))
+    window = PSV(ds, vr=SequenceReader(), config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    window._viewer_actions["show_sequence"].trigger()
+    strip = window.sequence_view
+    area = strip.contentsRect()
+    window._scrub_video(0.5)
+    qtbot.mouseClick(strip, QtCore.Qt.LeftButton, QtCore.Qt.ShiftModifier, pos=area.center())
+    window._scrub_video(0.77)
+    assert window._pending_event_preview_stop == pytest.approx(0.77)
+    pos = QtCore.QPoint(area.left() + round(area.width() * 0.77), area.center().y())
+    qtbot.mouseClick(strip, QtCore.Qt.LeftButton, QtCore.Qt.ShiftModifier, pos=pos)
+    np.testing.assert_allclose(window.event_times["bout"][-1], [0.5, 0.77, 0])
+    strip.images.clear()
+    qtbot.mouseClick(strip, QtCore.Qt.LeftButton, QtCore.Qt.ShiftModifier, pos=pos)
+    assert window._pending_event_creation() is None
+    window.zoom_in_song(None)
+    assert strip.active == 4
+
+
+def test_frame_sequence_uses_each_frames_focal_pose(qtbot, tmp_path):
+    ds = _audio_dataset().assign_coords(time=np.arange(100) / 100, nearest_frame=("time", np.arange(100)))
+    poses = np.zeros((100, 2, 2, 2))
+    poses[:, 0, 1, 0] = 45
+    poses[:, 0, 1, 1] = 25 + np.arange(100)
+    poses[:, 1, 1, :] = [90, 165]
+    poses[50, 0] = np.nan
+    ds["poseparts"] = ["head", "thorax"]
+    ds["pose_positions_allo"] = (("time", "flies", "poseparts", "coords"), poses, {"spatial_units": "pixels", "pixel_size_mm": 1})
+    original = poses.copy()
+    window = PSV(ds, vr=SequenceReader(), box_size=40, config_manager=gui_config.GuiConfigManager(home=tmp_path))
+    qtbot.addWidget(window)
+    window.t0 = 500
+    window._viewer_actions["show_sequence"].trigger()
+    strip = window.sequence_view
+    for key in strip.keys:
+        if key.index == 50:
+            assert (key.x0, key.x1, key.y0, key.y1) == (0, 180, 0, 100)
+        else:
+            assert (key.x0, key.y0) == (5 + key.index, 25)
+    window.change_focal_fly(None)
+    assert all((key.x0, key.y0) == (139, 59) for key in strip.keys)
+    window.toggle("show_poses", None)
+    window.toggle("show_dot", None)
+    assert not strip.grab().isNull()
+    window.toggle("crop", None)
+    assert all(key.x1 == 180 and key.y1 == 100 for key in strip.keys)
+    np.testing.assert_array_equal(original, poses)
+
+
 def test_psv_audio_selection_during_construction_waits_for_views(tmp_path, monkeypatch):
     _app()
     errors = []
@@ -604,7 +796,7 @@ def test_psv_audio_selector_preserves_global_time_with_offsets(tmp_path):
     window.close()
 
 
-def test_psv_video_selector_switches_v2_video_sources(monkeypatch):
+def test_psv_video_selector_switches_v2_video_sources(monkeypatch, qtbot):
     _app()
 
     class FakeVideoReader:
@@ -633,10 +825,18 @@ def test_psv_video_selector_switches_v2_video_sources(monkeypatch):
     assert window._active_video_name == "camera"
     assert window.vr.filename == "/tmp/camera.mp4"
 
+    window._viewer_actions["show_sequence"].trigger()
+    strip = window.sequence_view
+    assert strip.keys[-1].index == 5
+    # Switch while the previous camera still has pending thumbnails.
     window.video_combo.setCurrentIndex(1)
 
     assert window._active_video_name == "side"
     assert window.vr.filename == "/tmp/side.mp4"
+    qtbot.waitUntil(lambda: not strip._busy)
+    assert strip.keys[-1].index == 2
+    assert set(strip.images) == set(strip.keys)
+    assert strip._decoder.reader.filename == "/tmp/side.mp4"
 
     window.close()
 

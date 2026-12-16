@@ -29,6 +29,7 @@ import xarray_behave
 from .. import _dataset_service as dataset_service, api as v2_api, xarray_behave as xb, loaders as ld, annot
 from .._audio_filter import bandpass_audio
 from .formbuilder import YamlDialog
+from .frame_sequence import FrameSequence
 from .media_dialog import MediaFilesDialog
 from .annotation_import import add_annotation_import_button, finish_annotation_import, open_annotation_import
 from .audio_playback import ArrayAudioStream, audio_pcm, prepare_audio_page, visible_audio_range
@@ -1686,6 +1687,7 @@ class PSV(MainWindow):
         self.show_trace = bool(panel_config.get("waveform", True))
         self.show_tracks = bool(panel_config.get("tracks", False))
         self.show_movie = bool(panel_config.get("movie", True))
+        self.show_sequence = False
         self.show_sidebar = self.project is not None or bool(panel_config.get("sidebar", True))
         self.show_timeline = bool(panel_config.get("timeline", True))
         self.show_event_table = bool(panel_config.get("event_table", True))
@@ -1830,6 +1832,11 @@ class PSV(MainWindow):
         self._viewer_actions["zoom_out"] = self._add_keyed_menuitem(view_play, "Zoom out on time", self.zoom_out_song, "S")
 
         view_video = self._reset_menu("Video")
+        if self.vr is not None:
+            self._viewer_actions["show_sequence"] = self._add_keyed_menuitem(
+                view_video, "Frame sequence", self._toggle_sequence, "Shift+V", checkable=True, checked=False
+            )
+            view_video.addSeparator()
         self._add_keyed_menuitem(
             view_video,
             "Crop frame",
@@ -2101,6 +2108,7 @@ class PSV(MainWindow):
             self.cb3.currentTextChanged.connect(lambda: on_tracksel_changed(self))
 
         self.movie_view = None
+        self.sequence_view = None
         self.movie_panel = None
         self.video_combo = None
         if self.vr is not None:
@@ -2615,6 +2623,7 @@ class PSV(MainWindow):
             ("show_sidebar", "Sidebar", "Show annotation type table"),
             ("threshold_mode", "Threshold", "Thresholding mode"),
             ("show_movie", "Video", "Show movie"),
+            ("show_sequence", "Strip", "Frame sequence (Shift+V). Hover to seek, click to center, Shift-click to annotate."),
         ]
         icon_dir = Path(__file__).with_name("toolbar_icons")
         for key, label, tooltip in specs:
@@ -3088,8 +3097,21 @@ class PSV(MainWindow):
             self.video_combo.setCurrentIndex(max(0, index))
         self.video_combo.currentIndexChanged.connect(self._on_video_source_changed)
         layout.addWidget(self.video_combo)
+        self.movie_view.seek.connect(self._scrub_video)
         layout.addWidget(self.movie_view, 1)
+        self.sequence_view = FrameSequence(self)
+        self.sequence_view.seek.connect(self._scrub_video)
+        self.sequence_view.frame_clicked.connect(self._on_video_frame_clicked)
+        self.sequence_view.hide()
+        layout.addWidget(self.sequence_view, 1)
         return panel
+
+    def _toggle_sequence(self, qt_keycode=None):
+        self.show_sequence = not self.show_sequence
+        if not self.show_movie:
+            self.show_movie = True
+            self._apply_panel_visibility()
+        self.update_frame()
 
     def _on_video_source_changed(self) -> None:
         if self.video_combo is None:
@@ -3125,9 +3147,11 @@ class PSV(MainWindow):
         frame_index = int(round(frame_number))
         if frame_times is not None and 0 <= frame_index < len(frame_times):
             return float(frame_times[frame_index])
-        if "nearest_frame" in self.ds.coords:
+        if "nearest_frame" in self.ds.coords and self.ds.sizes.get("time", 0):
             idx = np.argmax(self.ds.nearest_frame.data >= frame_number)
             return float(self.ds.nearest_frame[idx].time.values)
+        if self.vr is not None:
+            return frame_index / self.vr.frame_rate
         return None
 
     def _build_transport(self, *, compact: bool = False) -> QtWidgets.QWidget:
@@ -3314,7 +3338,8 @@ class PSV(MainWindow):
             self._stop_window_audio_playhead()
             self._clear_playback_window()
         old_t0 = getattr(self, "_t0", self.tmin)
-        old_frame = self.framenumber if not refresh and self.vr is not None else None
+        sequence = getattr(self, "show_sequence", False)
+        old_frame = self.framenumber if not refresh and self.vr is not None and not sequence else None
         self._t0 = np.clip(sample, self.tmin, self.tmax_playhead)
         if force_refresh or not np.isclose(self._t0, old_t0, rtol=0.0, atol=1.0e-4):
             self._sync_transport_controls()
@@ -3323,7 +3348,7 @@ class PSV(MainWindow):
                 self.update_frame()
             else:
                 self._sync_playhead_only()
-                if self.vr is not None and self.framenumber != old_frame:
+                if self.vr is not None and (sequence or self.framenumber != old_frame):
                     self.update_frame()
             if process_events:
                 self.app.processEvents()
@@ -3803,18 +3828,20 @@ class PSV(MainWindow):
 
     @property
     def framenumber(self):
+        frame = self._video_frames_at(self._sample_seconds(self.t0))
+        return int(frame) if np.isfinite(frame) else None
+
+    def _video_frames_at(self, seconds):
+        """Map one or several audio times through the selected camera's synchronization."""
         frame_times = self._active_video_frame_times()
         if frame_times is not None and len(frame_times):
-            seconds = self._sample_seconds(self.t0)
-            return int(utils.find_nearest_idx(frame_times, seconds))
-        if "nearest_frame" in self.ds.coords:
-            try:  # in case nearest_frame is nan
-                t = self._sample_seconds(self.t0)
-                return int(self.ds.nearest_frame.sel(time=t, method="nearest"))
-            except:
-                pass
-
-        return None
+            return utils.find_nearest_idx(frame_times, seconds)
+        if "nearest_frame" in self.ds.coords and self.ds.sizes.get("time", 0):
+            indices = utils.find_nearest_idx(self.ds.time.data, seconds)
+            return np.asarray(self.ds.nearest_frame.data[indices])
+        if self.vr is not None:
+            return np.rint(np.asarray(seconds) * self.vr.frame_rate)
+        return np.full_like(seconds, np.nan, dtype=float)
 
     @property
     def span(self):
@@ -3827,6 +3854,8 @@ class PSV(MainWindow):
         if getattr(self, "_array_audio_stream", None) is not None:
             self._start_playback_page(self.t0)
         else:
+            if getattr(self, "show_movie", False) and self.vr is not None and not self._channel_switching_locked():
+                self._clear_playback_window()  # Zoom around the scrubbed frame.
             self.update_xy()
 
     @property
@@ -5031,6 +5060,8 @@ class PSV(MainWindow):
 
         self._refresh_event_overlays(force_table=getattr(self, "_force_next_event_table_refresh", False))
         self._force_next_event_table_refresh = False
+        if self.show_sequence and self.show_movie and self.sequence_view.window_changed():
+            self.sequence_view.update_frame()
 
     def _refresh_event_overlays(self, *, force_table):
         self._clear_pending_event_preview()
@@ -5040,11 +5071,16 @@ class PSV(MainWindow):
 
     def update_frame(self):
         if self.movie_view is not None:
-            if self.show_movie:
-                self.movie_view.update_frame()
-                self.movie_view.show()
+            visible = self.show_movie and self.vr is not None
+            self.movie_view.setVisible(visible and not self.show_sequence)
+            self.sequence_view.setVisible(visible and self.show_sequence)
+            if visible and self.show_sequence:
+                self.sequence_view.update_frame()
             else:
-                self.movie_view.hide()
+                if self.sequence_view.keys:
+                    self.sequence_view.clear()
+                if visible:
+                    self.movie_view.update_frame()
 
     def plot_song_events(self, x):
         for event_index in range(self.nb_eventtypes):
@@ -5119,8 +5155,10 @@ class PSV(MainWindow):
         view_box = plot.getViewBox()
         if pending is None or not view_box.sceneBoundingRect().contains(pos):
             return
+        self._update_event_preview(pending, view_box.mapSceneToView(pos).x())
+
+    def _update_event_preview(self, pending, stop):
         name, start = pending
-        stop = view_box.mapSceneToView(pos).x()
         self._pending_event_preview_stop = stop
         bounds = self._bounds_for_event_creation(name, start, stop)
         for _view, item in self._pending_event_preview_items:
@@ -5213,8 +5251,40 @@ class PSV(MainWindow):
             logger.info(f"   Moved {self.ds.poseparts[part].data} of fly {fly} from {pos0} to {pos1}.")
             self.update_frame()
 
+    def _scrub_video(self, seconds):
+        if self._is_playing:
+            self._pause_playback()
+        if self._window_audio_start_sample is not None:
+            self._stop_window_audio_playhead()
+        # Pin the current audio page so the time under the pointer stays fixed.
+        if self._playback_window_start is None:
+            self._set_playback_window(self.time0)
+        self._set_playhead_sample(
+            self._seconds_sample(seconds), refresh=False, process_events=False, preserve_playback_window=True
+        )
+        pending = self._pending_event_creation()
+        if pending is not None:
+            frame = self.framenumber
+            if frame is not None:
+                self._update_event_preview(pending, self._seconds_for_video_frame(frame))
+
+    def _on_video_frame_clicked(self, frame, annotate):
+        seconds = self._seconds_for_video_frame(frame)
+        if seconds is None or not np.isfinite(seconds):
+            return
+        if annotate:
+            self.on_trace_clicked(seconds, QtCore.Qt.LeftButton)
+        else:
+            if self._is_playing:
+                self._pause_playback()
+            # A hover may have already put the playhead on this exact sample.
+            self._set_playhead_sample(self._seconds_sample(seconds), force_refresh=True, process_events=False)
+
     def on_video_clicked(self, mouseX, mouseY, event):
-        """Called when clicking the video - will select the focal fly."""
+        """Center or annotate the displayed frame, retaining the fly editing gestures."""
+        if event.button() == QtCore.Qt.LeftButton and event.modifiers() in (QtCore.Qt.NoModifier, QtCore.Qt.ShiftModifier):
+            self._on_video_frame_clicked(self.movie_view.displayed_frame, event.modifiers() == QtCore.Qt.ShiftModifier)
+            return
         if hasattr(self.ds, "pose_positions_allo"):
             if event.modifiers() == QtCore.Qt.ControlModifier and self.focal_fly is not None:
                 self.on_position_dragged(self.focal_fly, pos=[mouseY, mouseX], offset=None)

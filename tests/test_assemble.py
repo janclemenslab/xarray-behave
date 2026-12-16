@@ -14,6 +14,8 @@ def test_video_only_assembly_uses_pyav_reader(monkeypatch, tmp_path):
             calls.append(str(filename))
             self.number_of_frames = 100
             self.frame_rate = 20.0
+            self.frame_times = np.arange(100) / 20
+            self.frame_times[10:] += 0.1
 
     monkeypatch.setattr(modern_video, "PyAVVideoReader", FakeVideoReader)
 
@@ -38,6 +40,20 @@ def test_video_only_assembly_uses_pyav_reader(monkeypatch, tmp_path):
     assert np.isclose(ds.attrs["target_sampling_rate_Hz"], 20.0)
     assert np.isclose(ds.attrs["sampling_rate_Hz"], 200.0)
     assert "nearest_frame" in ds.coords
+    assert np.isclose(ds.time[10], 0.6)
+
+
+def test_video_assembly_keeps_camera_times_relative_to_daq_start(monkeypatch, tmp_path):
+    datename = "offset"
+    folder = tmp_path / "dat" / datename
+    folder.mkdir(parents=True)
+    for suffix in (".mp4", "_daq.h5", "_timestamps.h5"):
+        (folder / (datename + suffix)).touch()
+    frames = np.array([4.91, 5.0123, 5.0358, 5.0879, 5.109])
+    stamps = xb.SampStamp(np.array([5.0, 6.0]), frames, sample_numbers=[0, 1000])
+    monkeypatch.setattr(xb.ld, "load_times", lambda *_: (stamps, 1000, 1000))
+    ds = xb.assemble(datename, root=str(tmp_path), target_sampling_rate=100, include_song=False)
+    np.testing.assert_allclose(ds.camera_frame_time, frames - 5.0)
 
 
 def test_assemble_loads_custom_raven_annotation_column(tmp_path):

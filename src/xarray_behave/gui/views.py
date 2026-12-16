@@ -1,4 +1,4 @@
-from qtpy import QtCore
+from qtpy import QtCore, QtGui
 import pyqtgraph as pg
 import numpy as np
 import logging
@@ -597,11 +597,31 @@ class SpecView(pg.ImageView):
         self.callback(mouseT, event.button())
 
 
+def movie_crop(position, radius, width, height):
+    """Return pixel bounds around a tracked (y, x) point without modifying the pose."""
+    if radius <= 0 or position is None or not np.isfinite(position).all():
+        return (0, width), (0, height)
+
+    def bounds(center, size):
+        if size <= 2 * radius:
+            return 0, size
+        start = min(max(int(center) - radius, 0), size - 1 - 2 * radius)
+        return start, start + 2 * radius
+
+    return bounds(position[1], width), bounds(position[0], height)
+
+
 class MovieView(utils.FastImageWidget):
+    seek = QtCore.Signal(float)
+
     def __init__(self, model, callback):
         super().__init__()
         self._m = model
         self.callback = callback
+        self.displayed_frame = None
+        self._hover_x = None
+        self.viewport().setMouseTracking(True)
+        self.setToolTip("Move to seek. Click to center. Shift-click to annotate. Right-click to select the other fly.")
         self.registerMouseClickEvent(self._click)
 
         self.image_view_framenumber_text = pg.TextItem(color=(200, 0, 0), anchor=(-2, 1))
@@ -645,15 +665,17 @@ class MovieView(utils.FastImageWidget):
         return self._m
 
     def update_frame(self):
-        frame = self.m.vr[self.m.framenumber]
+        index = self.m.framenumber
+        frame = self.m.vr[index] if index is not None else None
+        if frame is None:
+            self.displayed_frame = None
+            self.pixmapItem.setPixmap(QtGui.QPixmap())
+        else:
+            if self.m.frame_fliplr:
+                frame = np.ascontiguousarray(frame[:, ::-1])
+            if self.m.frame_flipud:
+                frame = np.ascontiguousarray(frame[::-1, :])
 
-        if self.m.frame_fliplr:
-            frame = np.ascontiguousarray(frame[:, ::-1])
-
-        if self.m.frame_flipud:
-            frame = np.ascontiguousarray(frame[::-1, :])
-
-        if frame is not None:  # frame is None when at end of video
             # FIXME the annotations potentially waste time annotating outside of the cropped frame
             if "pose_positions_allo" in self.m.ds:
                 if self.m.show_poses:
@@ -682,6 +704,7 @@ class MovieView(utils.FastImageWidget):
                 x_range, y_range = self.viewBox.viewRange()
 
             self.setImage(frame, auto_scale=True)
+            self.displayed_frame = index
             self.viewBox.setRange(xRange=x_range, yRange=y_range, padding=0)
 
     def annotate_dot(self, frame):
@@ -730,18 +753,34 @@ class MovieView(utils.FastImageWidget):
             fly_pos = self.m.ds.pose_positions_allo.data[self.m.index_other, self.m.focal_fly, self.m.pose_center_index]
         elif "body_positions" in self.m.ds:
             fly_pos = self.m.ds.body_positions.data[self.m.index_other, self.m.focal_fly, self.m.track_center_index]
-        fly_pos = np.array(fly_pos).astype(np.uintp)  # in case this is a dask.array
-        # makes sure crop does not exceed frame bounds
-        fly_pos[0] = np.clip(fly_pos[0], self.m.box_size, self.m.vr.frame_height - 1 - self.m.box_size)
-        fly_pos[1] = np.clip(fly_pos[1], self.m.box_size, self.m.vr.frame_width - 1 - self.m.box_size)
-        x_range = (int(fly_pos[1] - self.m.box_size), int(fly_pos[1] + self.m.box_size))
-        y_range = (int(fly_pos[0] - self.m.box_size), int(fly_pos[0] + self.m.box_size))
-        # frame = frame[slice(*x_range), slice(*y_range), :]  # now crop frame around the focal fly
-        # return frame, x_range, y_range
-        return x_range, y_range
+        return movie_crop(np.asarray(fly_pos), self.m.box_size, self.m.vr.frame_width, self.m.vr.frame_height)
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if event.buttons() or self.m.move_poses or event.modifiers() not in (QtCore.Qt.NoModifier, QtCore.Qt.ShiftModifier):
+            return
+        if self.displayed_frame is None or not len(getattr(self.m, "x", ())):
+            return
+        # Ignore the margins and map a zoomed image by its visible portion.
+        visible = self.pixmapItem.sceneBoundingRect().intersected(self.viewBox.sceneBoundingRect())
+        area = self.viewportTransform().mapRect(visible).toRect()
+        pos = event.position().toPoint()
+        if not area.contains(pos):
+            self._hover_x = None
+        elif pos.x() != self._hover_x:
+            self._hover_x = pos.x()
+            fraction = (pos.x() - area.left()) / max(1, area.width() - 1)
+            start, stop = self.m.x[0], self.m.x[-1]
+            self.seek.emit(float(start + fraction * (stop - start)))
+
+    def leaveEvent(self, event):
+        self._hover_x = None
+        super().leaveEvent(event)
 
     def _click(self, event):
         event.accept()
+        if self.displayed_frame is None:
+            return
         pos = event.pos()
         mouseX, mouseY = int(pos.x()), int(pos.y())
         self.callback(mouseX, mouseY, event)

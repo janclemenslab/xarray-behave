@@ -140,7 +140,7 @@ def assemble(
             _, frame_times = io.timestamps.CamStamps().load(filepath_timestamps)
             frame_times -= frame_times[0]
         else:
-            frame_times = np.arange(0, vr.number_of_frames, 1) / vr.frame_rate
+            frame_times = vr.frame_times
 
         if target_sampling_rate == 0 or target_sampling_rate is None:
             resample_video_data = False
@@ -685,6 +685,9 @@ def assemble(
         dataset.coords["time"] = time
     if "sampletime" not in dataset:
         dataset.coords["sampletime"] = time
+    if os.path.exists(filepath_video):
+        # A resampled nearest_frame trace loses the exact time of each exposure.
+        dataset.coords["camera_frame_time"] = ("camera_frame", ss.frames2times.y - ref_time)
     if "nearest_frame" not in dataset:
         dataset.coords["nearest_frame"] = (
             ("time"),

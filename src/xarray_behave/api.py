@@ -436,8 +436,10 @@ def _load_video_vars(files, ss, ref_time, reference_is_absolute):
                 from .gui.modern_video import PyAVVideoReader
 
                 reader = PyAVVideoReader(path)
-                frame_rate = float(frame_rate_override or reader.frame_rate)
-                frame_times = np.arange(reader.number_of_frames) / frame_rate
+                if frame_rate_override is None:
+                    frame_times = reader.frame_times
+                else:
+                    frame_times = np.arange(reader.number_of_frames) / float(frame_rate_override)
             except Exception:
                 frame_times = None
         if frame_times is not None:

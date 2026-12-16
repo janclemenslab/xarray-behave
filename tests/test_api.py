@@ -180,6 +180,7 @@ def test_assemble_media_uses_rate_overrides_and_embedded_daq_timestamps(monkeypa
     class FakeVideoReader:
         number_of_frames = 3
         frame_rate = 20
+        frame_times = np.array([0.0, 0.05, 0.15])
 
         def __init__(self, path):
             self.path = path
@@ -196,7 +197,10 @@ def test_assemble_media_uses_rate_overrides_and_embedded_daq_timestamps(monkeypa
                     "splits": {"other": ":"},
                 },
             },
-            "video": {"side": {"path": str(tmp_path / "side.mp4"), "frame_rate_Hz": 5}},
+            "video": {
+                "side": {"path": str(tmp_path / "side.mp4"), "frame_rate_Hz": 5},
+                "front": {"path": str(tmp_path / "front.mp4"), "offset_seconds": 0.3},
+            },
         }
     )
 
@@ -205,6 +209,7 @@ def test_assemble_media_uses_rate_overrides_and_embedded_daq_timestamps(monkeypa
     np.testing.assert_allclose(ds.other_time, 2.0 + np.arange(10) / 20)
     assert ds.other.attrs["sampling_rate_overridden"] is True
     np.testing.assert_allclose(ds.side_frame_time, [0.0, 0.2, 0.4])
+    np.testing.assert_allclose(ds.front_frame_time, [0.3, 0.35, 0.45])
 
 
 def test_resample_aligns_native_tracks():

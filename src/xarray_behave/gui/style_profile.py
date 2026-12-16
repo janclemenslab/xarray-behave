@@ -16,6 +16,7 @@ ACCENT_SOFT = "#425c70"
 TIMELINE_BACKGROUND = "#292e39"
 TIMELINE_GRID = BORDER_SUBTLE
 TIMELINE_PLAYHEAD = "#ebcb8b"
+TIME_AXIS_WIDTH = 56
 
 CHECKBOX_CHECK_ICON = Path(__file__).with_name("checkbox_check.svg").as_posix()
 
@@ -310,7 +311,7 @@ class InsideYTickAxis(pg.AxisItem):
 
 def configure_y_axis(axis: pg.AxisItem, label: str, *, ticks_inside: bool = False) -> None:
     # Keep the time axes aligned across the stacked plots.
-    axis.setWidth(56)
+    axis.setWidth(TIME_AXIS_WIDTH)
     axis.setLabel(label)
     axis.setStyle(
         tickLength=-7 if ticks_inside else 4,
