@@ -11,6 +11,19 @@ def test_make_colors_returns_rgb_uint8_rows():
     assert colors.dtype == np.uint8
 
 
+def test_fast_image_widget_displays_rgb_frames_with_row_padding(qtbot):
+    widget = utils.FastImageWidget(useOpenGL=False)
+    qtbot.addWidget(widget)
+    frame = np.zeros((2, 4, 3), dtype=np.uint8)[:, :3]
+    frame[1, 0] = (17, 81, 233)
+
+    widget.setImage(frame)
+
+    image = widget.pixmapItem.pixmap().toImage()
+    assert (image.width(), image.height()) == (3, 2)
+    assert image.pixelColor(0, 1).getRgb()[:3] == (17, 81, 233)
+
+
 def test_old_colormap_setting_uses_bundled_default():
     from types import SimpleNamespace
     from xarray_behave.gui.app import PSV
